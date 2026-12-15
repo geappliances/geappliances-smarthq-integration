@@ -184,6 +184,8 @@ class SmartHQThermostatClimate(ClimateEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
+    # HA 2026.11+ reads the native_* members and stays silent when both are provided.
+    _attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
 
     def __init__(
@@ -304,7 +306,7 @@ class SmartHQThermostatClimate(ClimateEntity):
         return current > target
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         # thermostat.v1 doesn't expose a measured temperature field.
         snap = _store(self.hass, self._entry).get(self._device_id) or {}
         services = (snap.get("snapshot") or {}).get("services") or {}
@@ -340,8 +342,10 @@ class SmartHQThermostatClimate(ClimateEntity):
                 preferred = (priority, val)
         return preferred[1] if preferred is not None else None
 
+    current_temperature = native_current_temperature
+
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         st = self._get_state()
         mode = self.hvac_mode
         if mode == HVACMode.COOL:
@@ -350,6 +354,8 @@ class SmartHQThermostatClimate(ClimateEntity):
             return st.get("heatFahrenheit") or st.get("heatFahrenheitConverted")
         # fallback: try cool then heat
         return st.get("coolFahrenheit") or st.get("heatFahrenheit")
+
+    target_temperature = native_target_temperature
 
     @property
     def fan_mode(self) -> str | None:
