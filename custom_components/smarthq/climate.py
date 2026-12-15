@@ -55,6 +55,7 @@ _THERMOSTAT_MODE_MAP: Dict[str, HVACMode] = {
     _ENERGY_SAVER_MODE:                                    HVACMode.AUTO,
     "cloud.smarthq.type.thermostatmode.cool.quiet":        HVACMode.COOL,
     "cloud.smarthq.type.thermostatmode.cool.turbo":        HVACMode.COOL,
+    "cloud.smarthq.type.thermostatmode.silent":            HVACMode.COOL,
     "cloud.smarthq.type.thermostatmode.heat":              HVACMode.HEAT,
     _NATIVE_AUTO_MODE:                                     HVACMode.AUTO,
     "cloud.smarthq.type.thermostatmode.auto.twotemperature": HVACMode.AUTO,
@@ -183,6 +184,8 @@ class SmartHQThermostatClimate(ClimateEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
+    # HA 2026.11+ reads the native_* members and stays silent when both are provided.
+    _attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
 
     def __init__(
@@ -225,7 +228,7 @@ class SmartHQThermostatClimate(ClimateEntity):
         self._attr_target_temperature_step = 1.0
 
         # Build supported features
-        features = ClimateEntityFeature.TARGET_TEMPERATURE
+        features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
 
         if fan_modes:
             features |= ClimateEntityFeature.FAN_MODE
@@ -303,38 +306,46 @@ class SmartHQThermostatClimate(ClimateEntity):
         return current > target
 
     @property
-    def current_temperature(self) -> float | None:
-        # thermostat.v1 doesn't expose a measured temperature field, but the
-        # same device typically publishes a sibling `service.temperature`
-        # service with a `fahrenheit` reading (surfaced as the "Ambient
-        # Temperature (°F)" sensor). Pull from there so Apple Home / the HA
-        # thermostat card show the actual room temp instead of "unknown".
+    def native_current_temperature(self) -> float | None:
+        # thermostat.v1 doesn't expose a measured temperature field.
         snap = _store(self.hass, self._entry).get(self._device_id) or {}
         services = (snap.get("snapshot") or {}).get("services") or {}
-        preferred: float | None = None
-        fallback: float | None = None
+        preferred: tuple[int, float] | None = None
         for sid, svc in services.items():
             if sid == self._service_id:
                 continue
             if (svc.get("serviceType") or "") != TEMPERATURE_SERVICE:
                 continue
             raw = svc.get("fahrenheit")
+            is_celsius = raw is None
             if raw is None:
-                continue
+                raw = svc.get("celsiusConverted")
+                if raw is None:
+                    continue
             try:
                 val = float(raw)
             except (TypeError, ValueError):
                 continue
-            dom = (svc.get("domainType") or "").lower()
-            if "measurement" in dom or "ambient" in dom:
-                preferred = val
-                break
-            if fallback is None:
-                fallback = val
-        return preferred if preferred is not None else fallback
+            if is_celsius:
+                val = val * 9 / 5 + 32
+
+            domain_parts = set((svc.get("domainType") or "").lower().split("."))
+            if "outdoor" in domain_parts:
+                continue
+            if {"indoor", "ambient"}.issubset(domain_parts):
+                priority = 0
+            elif "ambient" in domain_parts or "measurement" in domain_parts:
+                priority = 1
+            else:
+                continue
+            if preferred is None or priority < preferred[0]:
+                preferred = (priority, val)
+        return preferred[1] if preferred is not None else None
+
+    current_temperature = native_current_temperature
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         st = self._get_state()
         mode = self.hvac_mode
         if mode == HVACMode.COOL:
@@ -343,6 +354,8 @@ class SmartHQThermostatClimate(ClimateEntity):
             return st.get("heatFahrenheit") or st.get("heatFahrenheitConverted")
         # fallback: try cool then heat
         return st.get("coolFahrenheit") or st.get("heatFahrenheit")
+
+    target_temperature = native_target_temperature
 
     @property
     def fan_mode(self) -> str | None:

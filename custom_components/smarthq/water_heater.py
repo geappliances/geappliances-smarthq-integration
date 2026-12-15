@@ -137,6 +137,8 @@ class SmartHQWaterHeater(WaterHeaterEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
+    # HA 2026.11+ reads the native_* members and stays silent when both are provided.
+    _attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_temperature_unit = UnitOfTemperature.FAHRENHEIT
     _attr_supported_features = (
         WaterHeaterEntityFeature.TARGET_TEMPERATURE
@@ -185,13 +187,17 @@ class SmartHQWaterHeater(WaterHeaterEntity):
         return _MODE_MAP.get(token)
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         return None  # waterheater.v1 doesn't expose measured temp
 
+    current_temperature = native_current_temperature
+
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         st = self._get_state()
         return st.get("setpointFahrenheit") or st.get("setpointFahrenheitConverted")
+
+    target_temperature = native_target_temperature
 
     @property
     def available(self) -> bool:
