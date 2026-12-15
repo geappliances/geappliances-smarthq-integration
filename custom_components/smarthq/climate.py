@@ -414,6 +414,14 @@ class SmartHQThermostatClimate(ClimateEntity):
         if token:
             await client.async_set_thermostat(self._device_id, self._service_id, fanSpeed=token)
 
+    async def async_set_swing_mode(self, swing_mode: str) -> None:
+        client = self._client or _bucket(self.hass, self._entry).get("client")
+        if not client:
+            return
+        await client.async_set_thermostat(
+            self._device_id, self._service_id, swing=(swing_mode == "on")
+        )
+
     async def async_turn_on(self) -> None:
         client = self._client or _bucket(self.hass, self._entry).get("client")
         if client:

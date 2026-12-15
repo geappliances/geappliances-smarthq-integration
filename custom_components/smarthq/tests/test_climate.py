@@ -279,3 +279,34 @@ async def test_power_services_through_home_assistant(hass, service, on, expected
     client.async_set_thermostat.assert_awaited_once_with(
         "test-device", "test-thermostat", on=expected_on
     )
+
+
+@pytest.mark.parametrize("swing_mode,expected", [("on", True), ("off", False)])
+async def test_set_swing_mode_through_home_assistant(hass, swing_mode, expected) -> None:
+    entry = MagicMock()
+    entry.entry_id = "test-entry"
+    client = AsyncMock()
+    hass.data[DOMAIN] = {"test-entry": {"store": {"test-device": {"snapshot": {"services": {
+        "test-thermostat": {"on": True, "mode": "cloud.smarthq.type.thermostatmode.cool", "swing": not expected},
+    }}}}}}
+    entity = SmartHQThermostatClimate(
+        hass=hass,
+        entry=entry,
+        client=client,
+        device_id="test-device",
+        service_id="test-thermostat",
+        dev_name="Test AC",
+        svc_config={"supportedModes": ["cloud.smarthq.type.thermostatmode.cool"], "supportsSwing": True},
+        unique_id="test-climate",
+    )
+    setup_test_component_platform(hass, "climate", [entity])
+    assert await async_setup_component(hass, "climate", {"climate": {"platform": "test"}})
+    await hass.async_block_till_done()
+
+    await hass.services.async_call(
+        "climate", "set_swing_mode", {"entity_id": entity.entity_id, "swing_mode": swing_mode}, blocking=True
+    )
+
+    client.async_set_thermostat.assert_awaited_once_with(
+        "test-device", "test-thermostat", swing=expected
+    )
