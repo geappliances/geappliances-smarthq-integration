@@ -7,10 +7,12 @@ import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.smarthq.api import SmartHQApi
 from custom_components.smarthq.const import DEFAULT_OPTIONS, DOMAIN
+from custom_components.smarthq.dispatcher import SIGNAL_DEVICE_UPDATED
 from custom_components.smarthq.service_registry import CMD_TOGGLE_SET, TOGGLE_SERVICE
 from custom_components.smarthq.ws_client import SmartHQWebsocket
 
@@ -136,6 +138,32 @@ async def test_unload_entry(
     mock_ws.stop.assert_awaited_once()
     assert polling_task.done()
     assert config_entry.entry_id not in hass.data[DOMAIN]
+
+
+async def test_new_alert_after_reload_is_added_once(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_api: SmartHQApi,
+    mock_ws: SmartHQWebsocket,
+    entity_registry: er.EntityRegistry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A listener left over from before a reload must not add the alert entity again."""
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_reload(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    token = "cloud.smarthq.alert.tank.water.empty"
+    store = hass.data[DOMAIN][config_entry.entry_id]["store"]
+    store[DEVICE_ID].setdefault("alerts", {})[token] = {"active": True}
+    async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED.format(device_id=DEVICE_ID))
+    await hass.async_block_till_done()
+
+    assert "does not generate unique IDs" not in caplog.text
+    entity_id = entity_registry.async_get_entity_id("binary_sensor", DOMAIN, f"{DOMAIN}:{DEVICE_ID}:alert:{token}")
+    assert entity_id is not None
+    assert hass.states.get(entity_id).state == "on"
 
 
 async def test_setup_auth_failure_starts_reauth(

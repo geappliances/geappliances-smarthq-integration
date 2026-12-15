@@ -419,10 +419,12 @@ async def async_setup_entry(
                 async_add_entities(new_list)
 
     for device_id in _known_devices(hass, entry):
-        async_dispatcher_connect(
-            hass,
-            SIGNAL_DEVICE_UPDATED.format(device_id=device_id),
-            _on_device_update,
+        entry.async_on_unload(
+            async_dispatcher_connect(
+                hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=device_id),
+                _on_device_update,
+            )
         )
 
 
