@@ -10,6 +10,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.device_registry import DeviceEntry
 
 from .const import DOMAIN
 from .coordinator import SmartHQCoordinator
@@ -567,6 +568,22 @@ async def _async_setup_messaging(
             "[INIT] Telegram bridge enabled but no conversation agent "
             "selected; skipping. Set one in the SmartHQ integration options."
         )
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: DeviceEntry
+) -> bool:
+    """Allow deleting a device only when the SmartHQ account no longer reports it."""
+    bucket = hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}
+    coordinator = bucket.get("coordinator")
+    current = set(bucket.get("store") or {}) | set(getattr(coordinator, "data", None) or {})
+    # Without a device list (entry not loaded, first fetch failed) nothing can be confirmed gone.
+    if not current:
+        return False
+    return not any(
+        domain == DOMAIN and device_id in current
+        for domain, device_id in device_entry.identifiers
+    )
+
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload entry and clean up resources."""

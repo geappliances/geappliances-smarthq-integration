@@ -7,6 +7,7 @@ import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.smarthq.api import SmartHQApi
@@ -116,6 +117,41 @@ async def test_setup_entry(
 
     for service in ("dump", "diagnose", "alert_snapshot", "set_cavity_light_mode"):
         assert hass.services.has_service(DOMAIN, service)
+
+
+async def test_remove_device_only_when_gone_from_account(
+    hass: HomeAssistant,
+    hass_ws_client,
+    config_entry: MockConfigEntry,
+    mock_api: SmartHQApi,
+    mock_ws: SmartHQWebsocket,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """HA offers Delete, but only a device no longer in the account is removed."""
+    assert await async_setup_component(hass, "config", {})
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.supports_remove_device
+
+    current = device_registry.async_get_device(identifiers={(DOMAIN, DEVICE_ID)})
+    stale = device_registry.async_get_or_create(
+        config_entry_id=config_entry.entry_id, identifiers={(DOMAIN, "removed-icemaker")}
+    )
+    client = await hass_ws_client(hass)
+
+    async def remove(device_id: str) -> bool:
+        await client.send_json_auto_id({
+            "type": "config/device_registry/remove_config_entry",
+            "config_entry_id": config_entry.entry_id,
+            "device_id": device_id,
+        })
+        return (await client.receive_json())["success"]
+
+    assert not await remove(current.id)
+    assert device_registry.async_get(current.id) is not None
+
+    assert await remove(stale.id)
+    assert device_registry.async_get(stale.id) is None
 
 
 async def test_unload_entry(
