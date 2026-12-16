@@ -1892,6 +1892,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                         used_pairs,
                         sdev=sdev,
                     ))
+                    # Combo washer/dryers report the countdown here instead of a cycletimer service.
+                    has_cycletimer = any(
+                        isinstance(s, dict) and s.get("serviceType") == CYCLETIMER_SERVICE
+                        for s in services_list
+                    )
+                    if stype == LAUNDRY_STATE_SERVICE and "timeRemainingUnits" in cfg and not has_cycletimer:
+                        uid = make_unique_id(device_id, service_id, "laundry_time_remaining")
+                        if uid not in existing_uids:
+                            time_unit = (
+                                UnitOfTime.MINUTES
+                                if "minute" in str(cfg.get("timeRemainingUnits")).lower()
+                                else UnitOfTime.SECONDS
+                            )
+                            label = entity_label(dev_name, sdev, "Time Remaining")
+                            entities.append(SmartHQServiceSensor(
+                                hass, entry, device_id, service_id, dev_name,
+                                label, "timeRemaining", SensorDeviceClass.DURATION, time_unit, uid,
+                                translation_key=_make_translation_key(label),
+                            ))
+                            existing_uids.add(uid)
+                            used_pairs.add((service_id, "timeRemaining"))
 
 
     # ── Source 2: WS snapshot cooking-state sensors ───────────────────────────
