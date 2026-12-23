@@ -9,6 +9,7 @@ from homeassistant import config_entries
 from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import config_entry_oauth2_flow, selector
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from .const import (
     DOMAIN,
@@ -43,6 +44,26 @@ class OAuth2FlowHandler(
     ) -> "SmartHQOptionsFlowHandler":
         """Return the options flow handler."""
         return SmartHQOptionsFlowHandler(config_entry)
+
+    async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> FlowResult:
+        """Offer setup when a GE Appliances network module is seen on the LAN.
+
+        The MAC prefix only says "GE Appliances hardware"; the SmartHQ cloud
+        account is still what provides the appliances, so this just leads into
+        the normal OAuth flow.
+        """
+        if self._async_current_entries():
+            return self.async_abort(reason="single_instance_allowed")
+        await self._async_handle_discovery_without_unique_id()
+        return await self.async_step_discovery_confirm()
+
+    async def async_step_discovery_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Ask before starting the OAuth flow for a discovered appliance."""
+        if user_input is None:
+            return self.async_show_form(step_id="discovery_confirm")
+        return await self.async_step_user()
 
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
