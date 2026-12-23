@@ -4,11 +4,19 @@ import asyncio
 from unittest.mock import MagicMock
 
 import pytest
-from homeassistant.const import UnitOfTemperature
+from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.const import PERCENTAGE, UnitOfTemperature
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import setup_test_component_platform
 
 from custom_components.smarthq.const import DOMAIN, OPTION_SHOW_ALT_TEMPS
-from custom_components.smarthq.sensor import SmartHQTempSensor, async_setup_entry
-from custom_components.smarthq.service_registry import TEMPERATURE_SERVICE
+from custom_components.smarthq.sensor import SmartHQTempSensor, _integer_units_to_ha, async_setup_entry
+from custom_components.smarthq.service_registry import (
+    BATTERY_SERVICE,
+    INTEGER_SERVICE,
+    TEMPERATURE_SERVICE,
+    make_unique_id,
+)
 
 
 def _discover_temperature_entities(
@@ -181,3 +189,73 @@ def test_temperature_services_fall_back_to_rest_state(device_is_fahrenheit, show
     for entity in entities:
         reports_fahrenheit = entity.native_unit_of_measurement == UnitOfTemperature.FAHRENHEIT
         assert entity.native_value == (73 if reports_fahrenheit else 22.8)
+
+
+def test_percentage_integer_units_have_no_device_class() -> None:
+    """Generic percentage integer units keep '%' without assuming a battery."""
+    assert _integer_units_to_ha("cloud.smarthq.type.integerunits.percentage") == (PERCENTAGE, None)
+
+
+async def test_percentage_integer_sensor_has_no_battery_device_class(hass) -> None:
+    """Percentage integer sensors (e.g. water filter remaining) are not classified as batteries."""
+    device_id = "test-device"
+    service_id = "filter-remaining"
+    entry = MagicMock()
+    entry.entry_id = "test-entry"
+    entry.options = {}
+    service = {
+        "serviceId": service_id,
+        "serviceType": INTEGER_SERVICE,
+        "domainType": "cloud.smarthq.domain.remaining",
+        "serviceDeviceType": "cloud.smarthq.device.refrigerator.waterfilter",
+        "config": {"integerUnits": "cloud.smarthq.type.integerunits.percentage", "label": "Remaining"},
+        "supportedCommands": [],
+        "state": {"value": 88},
+    }
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "coordinator": MagicMock(
+                data={device_id: {"info": {"nickname": "Refrigerator"}, "item": {"services": [service]}}}
+            ),
+            "store": {device_id: {"snapshot": {"services": {service_id: {**service, **service["state"]}}}}},
+        }
+    }
+    added: list = []
+    await async_setup_entry(hass, entry, lambda entities, **kwargs: added.extend(entities))
+
+    assert len(added) == 1
+    sensor = added[0]
+    assert sensor.unique_id == make_unique_id(device_id, service_id, "integer")
+    assert sensor.native_unit_of_measurement == PERCENTAGE
+    assert sensor.device_class is None
+    assert sensor.state_class is None
+
+    setup_test_component_platform(hass, "sensor", [sensor])
+    assert await async_setup_component(hass, "sensor", {"sensor": {"platform": "test"}})
+    await hass.async_block_till_done()
+
+    state = hass.states.get(sensor.entity_id)
+    assert state is not None
+    assert state.state == "88"
+    assert state.attributes["unit_of_measurement"] == PERCENTAGE
+    assert "device_class" not in state.attributes
+
+
+def test_battery_service_keeps_battery_device_class() -> None:
+    """Dedicated battery services still use SensorDeviceClass.BATTERY."""
+    device_id = "test-device"
+    service_id = "battery-svc"
+    service = {
+        "serviceId": service_id,
+        "serviceType": BATTERY_SERVICE,
+        "domainType": "cloud.smarthq.domain.battery",
+        "serviceDeviceType": "cloud.smarthq.device.appliance",
+        "supportedCommands": [],
+        "state": {"level": 75},
+    }
+    entities, _, _ = _discover_temperature_entities(True, False, [service])
+    assert len(entities) == 1
+    sensor = entities[0]
+    assert sensor.device_class == SensorDeviceClass.BATTERY
+    assert sensor.native_unit_of_measurement == PERCENTAGE
+    assert sensor.native_value == 75
