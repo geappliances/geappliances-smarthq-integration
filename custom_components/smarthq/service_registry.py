@@ -499,10 +499,10 @@ SERVICE_MAPPING: dict[str, dict] = {
         "handler": "StandardSourdoughStarterSensor",
     },
 
-    # select
+    # select / switch / sensor (read-only)
     MODE_SERVICE: {
         "type": "standard",
-        "platform": ["select", "switch"],
+        "platform": ["select", "switch", "sensor"],
         "handler": "StandardMode",
     },
     STAINREMOVAL_SERVICE: {

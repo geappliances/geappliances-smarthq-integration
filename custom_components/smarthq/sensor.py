@@ -50,6 +50,7 @@ from .service_registry import (
     CYCLETIMER_SERVICE,
     DOUBLE_SERVICE,
     STRING_SERVICE,
+    MODE_SERVICE,
     BATTERY_SERVICE,
     COOKING_STATE_SERVICE,
     LAUNDRY_STATE_SERVICE,
@@ -94,6 +95,8 @@ from .service_registry import (
     CMD_STRING_SET,
     CMD_TEMPERATURE_SET,
     CMD_INTEGER_SET,
+    CMD_MODE_SET,
+    READONLY_MODE_DOMAINS,
     ENVIRONMENTAL_DOMAIN_DEVICE_CLASS,
     METER_DOMAIN_UNIT_CLASS,
     get_device_services,
@@ -1053,6 +1056,82 @@ class SmartHQEnvironmentalSensor(SmartHQServiceSensor):
         }
 
 
+_MODE_TOKEN_PREFIX = "cloud.smarthq.type.mode."
+
+
+def _mode_token_to_option(token: Any) -> Optional[str]:
+    """Normalize a SmartHQ mode token into a Home Assistant enum option.
+
+    Keeping everything after ``cloud.smarthq.type.mode.`` preserves multi-part
+    modes such as ``open.any`` / ``open.all`` as ``open_any`` / ``open_all``.
+    """
+    if token is None:
+        return None
+    text = str(token).strip()
+    if not text:
+        return None
+    if text.startswith(_MODE_TOKEN_PREFIX):
+        tail = text[len(_MODE_TOKEN_PREFIX):]
+    elif text.startswith("cloud.smarthq."):
+        tail = text.split(".")[-1]
+    else:
+        tail = text
+    return tail.lower().replace(".", "_").replace("-", "_").replace(" ", "_")
+
+
+def _extract_mode_options(cfg: dict) -> list[str]:
+    """Extract deduplicated HA enum option strings from ``config.supportedModes``."""
+    modes = cfg.get("supportedModes") or []
+    opts: list[str] = []
+    seen: set[str] = set()
+    for item in modes:
+        raw = item.get("token") if isinstance(item, dict) else item
+        opt = _mode_token_to_option(raw)
+        if opt and opt not in seen:
+            seen.add(opt)
+            opts.append(opt)
+    return opts
+
+
+class SmartHQModeSensor(SmartHQServiceSensor):
+    """Read-only enum sensor for ``cloud.smarthq.service.mode`` services."""
+
+    def __init__(
+        self,
+        hass, entry, device_id, service_id, dev_name,
+        label: str, cfg: dict, unique_id: str,
+        translation_key: Optional[str] = None,
+    ) -> None:
+        super().__init__(
+            hass, entry, device_id, service_id, dev_name,
+            label, "mode",
+            SensorDeviceClass.ENUM, None, unique_id,
+            translation_key=translation_key,
+        )
+        self._base_options: list[str] = _extract_mode_options(cfg or {})
+
+    @property
+    def native_value(self) -> Optional[str]:
+        st = self._get_state()
+        return _mode_token_to_option(st.get("mode"))
+
+    @property
+    def options(self) -> Optional[list[str]]:
+        st = self._get_state()
+        live_opts = _extract_mode_options(st.get("config") or {})
+        opts = list(live_opts or self._base_options)
+        current = self.native_value
+        if current is not None and current not in opts:
+            opts.append(current)
+        return opts or None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Expose raw mode token alongside the normalized enum value."""
+        raw = self._get_state().get("mode")
+        return {"raw": raw} if raw is not None else {}
+
+
 class SmartHQLaundryStateSensor(SmartHQServiceSensor):
     """Sensor for laundry.state.v1 services.
 
@@ -1884,6 +1963,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                             translation_key=_make_translation_key(label_base),
                         ))
                         existing_uids.add(uid)
+
+                # ── mode sensor (read-only) ─────────────────────────────────
+                elif stype == MODE_SERVICE and CMD_MODE_SET not in cmds:
+                    # Read-only: expose as enum sensor. Writable cases → select.py / switch.py
+                    if dom in READONLY_MODE_DOMAINS:
+                        continue
+                    dom_tail = dom.split(".")[-1] if dom else ""
+                    if dom_tail.lower() in DOMAIN_WORDS:
+                        default_label = DOMAIN_WORDS[dom_tail.lower()]
+                    elif dom_tail:
+                        default_label = _camel_to_words(dom_tail)
+                    else:
+                        default_label = "Mode"
+                    label_base = cfg.get("label") or default_label
+                    label_base = entity_label(dev_name, sdev, label_base)
+                    uid = make_unique_id(device_id, service_id, "mode")
+                    if uid not in existing_uids:
+                        entities.append(SmartHQModeSensor(
+                            hass, entry, device_id, service_id, dev_name,
+                            label_base, cfg, uid,
+                            translation_key=_make_translation_key(label_base),
+                        ))
+                        existing_uids.add(uid)
+                        used_pairs.add((service_id, "mode"))
 
                 # ── standard (data-driven) sensors ─────────────────────────
                 elif stype in _STANDARD_SENSOR_SPECS:
