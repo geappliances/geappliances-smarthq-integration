@@ -90,6 +90,25 @@
       },
       "aqi": {
         "name": "AQI"
+      },
+      "water_filter_state": {
+        "name": "Water Filter State",
+        "state": {
+          "good": "Good",
+          "bypass": "Bypass",
+          "leak": "Leak",
+          "expiringsoon": "Expiring soon",
+          "expired": "Expired",
+          "error": "Error"
+        }
+      },
+      "door": {
+        "name": "Door",
+        "state": {
+          "closed": "Closed",
+          "open_all": "All open",
+          "open_any": "Open"
+        }
       }
     }
   }
