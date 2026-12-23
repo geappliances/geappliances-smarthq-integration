@@ -4,6 +4,7 @@
   "codeowners": ["@geappliances"],
   "config_flow": true,
   "dependencies": ["application_credentials"],
+  "dhcp": [{ "macaddress": "FCB97E*" }],
   "documentation": "https://github.com/geappliances/geappliances-smarthq-integration",
   "integration_type": "hub",
   "iot_class": "cloud_push",

@@ -9,6 +9,10 @@
       "reauth_confirm": {
         "title": "Re-authenticate SmartHQ",
         "description": "Your SmartHQ session has expired. Click **Submit** to sign in again and restore the connection."
+      },
+      "discovery_confirm": {
+        "title": "Set up SmartHQ?",
+        "description": "A GE Appliances device was found on your network. Click **Submit** to link your SmartHQ account and add your appliances."
       }
     },
     "abort": {

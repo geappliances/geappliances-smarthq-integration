@@ -12,6 +12,7 @@ from homeassistant.components.application_credentials import (
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_entry_oauth2_flow
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
@@ -123,3 +124,38 @@ async def test_reauth_updates_existing_entry(
     assert result["reason"] == "reauth_successful"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert entry.data["token"]["access_token"] == "new-access-token"
+
+
+DHCP_DISCOVERY = DhcpServiceInfo(ip="192.168.68.71", hostname="fridge", macaddress="fcb97edad3dc")
+
+
+@pytest.mark.usefixtures("current_request_with_host")
+async def test_dhcp_discovery_leads_into_oauth(
+    hass: HomeAssistant,
+    hass_client_no_auth: ClientSessionGenerator,
+    aioclient_mock: AiohttpClientMocker,
+    mock_setup_entry: AsyncMock,
+) -> None:
+    """A discovered GE module asks for confirmation, then runs the normal OAuth flow."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_DHCP}, data=DHCP_DISCOVERY
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "discovery_confirm"
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    result = await _complete_oauth(hass, hass_client_no_auth, aioclient_mock, result, "mock-access-token")
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+async def test_dhcp_discovery_aborts_when_configured(hass: HomeAssistant) -> None:
+    """No discovery card is offered once SmartHQ is already set up."""
+    MockConfigEntry(domain=DOMAIN, title="SmartHQ", data={}, options=DEFAULT_OPTIONS).add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_DHCP}, data=DHCP_DISCOVERY
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "single_instance_allowed"
