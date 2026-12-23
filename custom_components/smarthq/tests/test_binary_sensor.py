@@ -2,12 +2,28 @@
 
 from unittest.mock import MagicMock, patch
 
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import setup_test_component_platform
+
 from custom_components.smarthq.binary_sensor import (
     SmartHQAlertBinarySensor,
     SmartHQDoorBinarySensor,
+    SmartHQToggleBinarySensor,
+    SmartHQToggleProblemBinarySensor,
     _registered_alert_tokens,
+    async_setup_entry,
 )
 from custom_components.smarthq.const import DOMAIN
+from custom_components.smarthq.dispatcher import SIGNAL_DEVICE_UPDATED
+from custom_components.smarthq.service_registry import (
+    CMD_TOGGLE_SET,
+    DOOR_DOMAIN,
+    FILTER_STATUS_DOMAIN,
+    TOGGLE_SERVICE,
+    make_unique_id,
+)
 
 DEVICE_ID = "test-device"
 SERVICE_ID = "test-door"
@@ -116,3 +132,169 @@ def test_registered_alert_tokens_filters_by_device_and_platform():
     with patch("custom_components.smarthq.binary_sensor.er") as er:
         er.async_entries_for_config_entry.return_value = entries
         assert list(_registered_alert_tokens(MagicMock(), entry, DEVICE_ID)) == [DOOR_ALERT]
+
+
+def _toggle_service(
+    service_id: str,
+    domain: str,
+    device_type: str,
+    *,
+    on: bool | None = False,
+    writable: bool = False,
+    disabled: bool = False,
+    label: str | None = None,
+) -> dict:
+    state: dict = {}
+    if on is not None:
+        state["on"] = on
+    if disabled:
+        state["disabled"] = True
+    cfg: dict = {}
+    if label is not None:
+        cfg["label"] = label
+    return {
+        "serviceId": service_id,
+        "serviceType": TOGGLE_SERVICE,
+        "domainType": domain,
+        "serviceDeviceType": device_type,
+        "supportedCommands": [CMD_TOGGLE_SET] if writable else [],
+        "config": cfg,
+        "state": state,
+    }
+
+
+async def _discover_binary_sensors(hass, services: list[dict]) -> tuple[list, MagicMock]:
+    entry = MagicMock()
+    entry.entry_id = "test-entry"
+    snapshot_services = {
+        svc["serviceId"]: {
+            **(svc.get("state") or {}),
+            "serviceType": svc["serviceType"],
+            "domainType": svc["domainType"],
+            "serviceDeviceType": svc["serviceDeviceType"],
+            "config": svc.get("config") or {},
+        }
+        for svc in services
+    }
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "coordinator": MagicMock(
+                data={
+                    DEVICE_ID: {
+                        "info": {"nickname": "Refrigerator"},
+                        "item": {"services": services},
+                    }
+                }
+            ),
+            "store": {
+                DEVICE_ID: {
+                    "info": {"nickname": "Refrigerator"},
+                    "snapshot": {"services": snapshot_services},
+                }
+            },
+        }
+    }
+    added: list = []
+    await async_setup_entry(hass, entry, lambda entities, **kwargs: added.extend(entities))
+    return [e for e in added if not isinstance(e, SmartHQAlertBinarySensor)], entry
+
+
+async def test_readonly_toggle_services_exposed_as_binary_sensors(hass) -> None:
+    """Read-only toggles (pitcher leak/full/presence, ice maker full) become binary sensors."""
+    services = [
+        _toggle_service("svc-leak", "cloud.smarthq.domain.leak", "cloud.smarthq.device.autofill.pitcher", on=False),
+        _toggle_service("svc-pfull", "cloud.smarthq.domain.full", "cloud.smarthq.device.autofill.pitcher", on=True),
+        _toggle_service("svc-pres", "cloud.smarthq.domain.presence", "cloud.smarthq.device.autofill.pitcher", on=True),
+        _toggle_service("svc-ifull", "cloud.smarthq.domain.full", "cloud.smarthq.device.icemaker.freezer", on=True),
+        _toggle_service(
+            "svc-hw", "cloud.smarthq.domain.available", "cloud.smarthq.device.refrigerator.hotwater",
+            on=False, disabled=True,
+        ),
+        _toggle_service(
+            "svc-power", "cloud.smarthq.domain.power", "cloud.smarthq.device.autofill.pitcher",
+            on=True, writable=True,
+        ),
+    ]
+
+    entities, _ = await _discover_binary_sensors(hass, services)
+
+    assert len(entities) == 5
+    assert all(isinstance(e, SmartHQToggleBinarySensor) for e in entities)
+    by_uid = {e.unique_id: e for e in entities}
+
+    leak = by_uid[make_unique_id(DEVICE_ID, "svc-leak", "toggle")]
+    assert leak._attr_name == "Autofill Pitcher Leak"
+    assert leak.device_class == BinarySensorDeviceClass.MOISTURE
+    assert leak.is_on is False
+    assert leak.available is True
+
+    pitcher_full = by_uid[make_unique_id(DEVICE_ID, "svc-pfull", "toggle")]
+    assert pitcher_full._attr_name == "Autofill Pitcher Full"
+    assert pitcher_full.device_class is None
+    assert pitcher_full.is_on is True
+
+    presence = by_uid[make_unique_id(DEVICE_ID, "svc-pres", "toggle")]
+    assert presence._attr_name == "Autofill Pitcher Presence"
+    assert presence.device_class is None
+    assert presence.is_on is True
+
+    ice_full = by_uid[make_unique_id(DEVICE_ID, "svc-ifull", "toggle")]
+    assert ice_full._attr_name == "Freezer Ice Maker Full"
+    assert ice_full.device_class is None
+    assert ice_full.is_on is True
+
+    hotwater = by_uid[make_unique_id(DEVICE_ID, "svc-hw", "toggle")]
+    assert hotwater._attr_name == "Hot Water Available"
+    assert hotwater.available is False
+
+    # Writable toggle stays on switch.py and is not created as a binary_sensor.
+    assert make_unique_id(DEVICE_ID, "svc-power", "toggle") not in by_uid
+
+
+async def test_door_and_filter_status_readonly_toggles_keep_dedicated_classes(hass) -> None:
+    """Existing door and filter-status read-only toggles keep their classes and unique IDs."""
+    services = [
+        _toggle_service("svc-door", DOOR_DOMAIN, "cloud.smarthq.device.dishwasher", on=True),
+        _toggle_service("svc-filter", FILTER_STATUS_DOMAIN, "cloud.smarthq.device.ac", on=False),
+    ]
+
+    entities, _ = await _discover_binary_sensors(hass, services)
+
+    assert len(entities) == 2
+    by_uid = {e.unique_id: e for e in entities}
+    door = by_uid[make_unique_id(DEVICE_ID, "svc-door", "door")]
+    assert isinstance(door, SmartHQDoorBinarySensor)
+    assert door.is_on is True
+
+    filt = by_uid[make_unique_id(DEVICE_ID, "svc-filter", "filter_status")]
+    assert isinstance(filt, SmartHQToggleProblemBinarySensor)
+    assert filt.is_on is False
+
+
+async def test_readonly_toggle_binary_sensor_live_updates_in_ha(hass) -> None:
+    """A read-only toggle binary sensor registers in HA and follows WS snapshot updates."""
+    services = [
+        _toggle_service("svc-leak", "cloud.smarthq.domain.leak", "cloud.smarthq.device.autofill.pitcher", on=False),
+    ]
+    entities, entry = await _discover_binary_sensors(hass, services)
+    sensor = entities[0]
+
+    setup_test_component_platform(hass, "binary_sensor", [sensor])
+    assert await async_setup_component(hass, "binary_sensor", {"binary_sensor": {"platform": "test"}})
+    await hass.async_block_till_done()
+
+    state = hass.states.get(sensor.entity_id)
+    assert state is not None
+    assert state.state == "off"
+    assert state.attributes["device_class"] == "moisture"
+
+    store_svcs = hass.data[DOMAIN][entry.entry_id]["store"][DEVICE_ID]["snapshot"]["services"]
+    store_svcs["svc-leak"]["on"] = True
+    async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED.format(device_id=DEVICE_ID))
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor.entity_id).state == "on"
+
+    store_svcs["svc-leak"]["disabled"] = True
+    async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED.format(device_id=DEVICE_ID))
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor.entity_id).state == "unavailable"

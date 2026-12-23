@@ -14,7 +14,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import EntityCategory
 
-from .const import DOMAIN
+from .const import DEFAULT_NAME, DOMAIN, DOMAIN_WORDS, entity_label
 from .dispatcher import SIGNAL_DEVICE_UPDATED
 from .sensor import _camel_to_words
 from .service_registry import (
@@ -266,6 +266,13 @@ async def async_setup_entry(
             if not isinstance(services_list, list):
                 continue
 
+            info = device_item.get("info") or {}
+            dev_name = (
+                info.get("nickname") or info.get("name")
+                or item.get("nickname") or item.get("name")
+                or DEFAULT_NAME
+            )
+
             for svc in services_list:
                 if not isinstance(svc, dict):
                     continue
@@ -282,17 +289,17 @@ async def async_setup_entry(
                     continue
 
                 if stype == TOGGLE_SERVICE:
-                    # Read-only toggle (no supportedCommands) on the filter-status
-                    # domain: expose as a diagnostic problem binary_sensor instead
-                    # of skipping it (switch.py only creates a switch when
-                    # CMD_TOGGLE_SET is present, so this is mutually exclusive).
+                    # Writable toggles belong to switch.py; read-only toggles
+                    # (CMD_TOGGLE_SET absent) can only be observed, so expose
+                    # them as binary sensors instead of dropping them.
+                    if CMD_TOGGLE_SET in cmds:
+                        continue
                     dom = svc.get("domainType") or ""
                     # Read-only toggle on the door domain: some appliances report
                     # door state this way rather than via DOOR_SERVICE (e.g. the
                     # Fisher & Paykel dishwasher publishes cloud.smarthq.domain.door
-                    # as a toggle with no supportedCommands). Without this it is
-                    # dropped by both platforms and the door state is never exposed.
-                    if CMD_TOGGLE_SET not in cmds and dom == DOOR_DOMAIN:
+                    # as a toggle with no supportedCommands).
+                    if dom == DOOR_DOMAIN:
                         uid = make_unique_id(device_id, service_id, "door")
                         if uid not in created:
                             created.add(uid)
@@ -300,14 +307,33 @@ async def async_setup_entry(
                                 SmartHQDoorBinarySensor(hass, entry, device_id, service_id, "Door", uid)
                             )
                         continue
-                    if CMD_TOGGLE_SET in cmds or dom != FILTER_STATUS_DOMAIN:
+                    if dom == FILTER_STATUS_DOMAIN:
+                        uid = make_unique_id(device_id, service_id, "filter_status")
+                        if uid not in created:
+                            created.add(uid)
+                            coord_entities.append(
+                                SmartHQToggleProblemBinarySensor(
+                                    hass, entry, device_id, service_id, "Filter Status", uid
+                                )
+                            )
                         continue
-                    uid = make_unique_id(device_id, service_id, "filter_status")
+                    uid = make_unique_id(device_id, service_id, "toggle")
                     if uid not in created:
                         created.add(uid)
+                        cfg = svc.get("config") or {}
+                        sdev = svc.get("serviceDeviceType") or ""
+                        dom_tail = dom.split(".")[-1] if dom else ""
+                        if dom_tail.lower() in DOMAIN_WORDS:
+                            default_label = DOMAIN_WORDS[dom_tail.lower()]
+                        elif dom_tail:
+                            default_label = _camel_to_words(dom_tail)
+                        else:
+                            default_label = "State"
+                        label = entity_label(dev_name, sdev, cfg.get("label") or default_label)
+                        dev_cls = _toggle_domain_device_class(dom)
                         coord_entities.append(
-                            SmartHQToggleProblemBinarySensor(
-                                hass, entry, device_id, service_id, "Filter Status", uid
+                            SmartHQToggleBinarySensor(
+                                hass, entry, device_id, service_id, label, uid, dev_cls
                             )
                         )
                     continue
@@ -582,6 +608,90 @@ class SmartHQDoorBinarySensor(BinarySensorEntity):
     @property
     def available(self) -> bool:
         return bool(self._get_state())
+
+    @property
+    def device_info(self):
+        return _device_info_for(self.hass, self._entry, self._device_id)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                SIGNAL_DEVICE_UPDATED.format(device_id=self._device_id),
+                self._signal_update,
+            )
+        )
+        self.async_write_ha_state()
+
+    @callback
+    def _signal_update(self) -> None:
+        self.async_write_ha_state()
+
+
+_TOGGLE_DOMAIN_DEVICE_CLASS: dict[str, BinarySensorDeviceClass] = {
+    "leak": BinarySensorDeviceClass.MOISTURE,
+    "problem": BinarySensorDeviceClass.PROBLEM,
+    "fault": BinarySensorDeviceClass.PROBLEM,
+    "connectivity": BinarySensorDeviceClass.CONNECTIVITY,
+    "connected": BinarySensorDeviceClass.CONNECTIVITY,
+    "running": BinarySensorDeviceClass.RUNNING,
+}
+
+
+def _toggle_domain_device_class(dom: str) -> Optional[BinarySensorDeviceClass]:
+    """Map unambiguous read-only toggle domains to an HA BinarySensorDeviceClass."""
+    tail = dom.split(".")[-1].lower() if dom else ""
+    return _TOGGLE_DOMAIN_DEVICE_CLASS.get(tail)
+
+
+class SmartHQToggleBinarySensor(BinarySensorEntity):
+    """Binary sensor for a read-only ``cloud.smarthq.service.toggle`` service.
+
+    Exposes observable-only toggle services (such as autofill pitcher full /
+    presence / leak or ice maker full) that have no ``CMD_TOGGLE_SET`` command
+    and are therefore skipped by ``switch.py``.
+    """
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        device_id: str,
+        service_id: str,
+        label: str,
+        unique_id: str,
+        device_class: Optional[BinarySensorDeviceClass] = None,
+    ) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._device_id = device_id
+        self._service_id = service_id
+        self._attr_name = label
+        self._attr_unique_id = unique_id
+        if device_class is not None:
+            self._attr_device_class = device_class
+
+    def _get_state(self) -> dict:
+        store = _store(self.hass, self._entry)
+        snap = (store.get(self._device_id) or {}).get("snapshot") or {}
+        return (snap.get("services") or {}).get(self._service_id) or {}
+
+    @property
+    def is_on(self) -> Optional[bool]:
+        raw = self._get_state().get("on")
+        if raw is None:
+            return None
+        return bool(raw)
+
+    @property
+    def available(self) -> bool:
+        st = self._get_state()
+        if not st or st.get("disabled"):
+            return False
+        return "on" in st
 
     @property
     def device_info(self):
