@@ -644,7 +644,7 @@ def _integer_units_to_ha(int_units: str) -> tuple:
     # Extract tail token from full URI (e.g. "cloud.smarthq.type.integerunits.kwh" → "kwh")
     key = int_units.split(".")[-1] if int_units else ""
     _map = {
-        "percentage":           (PERCENTAGE, SensorDeviceClass.BATTERY),
+        "percentage":           (PERCENTAGE, None),
         "fluid":                (UnitOfVolume.FLUID_OUNCES, SensorDeviceClass.VOLUME),  # "ounces.fluid"
         "kwh":                  (UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY),
         "watts":                (UnitOfPower.WATT, SensorDeviceClass.POWER),
