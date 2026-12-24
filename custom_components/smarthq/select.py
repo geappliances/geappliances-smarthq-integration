@@ -692,6 +692,7 @@ class SmartHQModeSelect(SelectEntity):
         self._service_id = service_id
         self._attr_unique_id = unique_id
         self._dom = dom  # store for temperatureunits detection
+        self._sdev = sdev
 
         # Label from domain tail, with optional serviceDeviceType prefix
         dom_tail = domain_words(dom.split(".")[-1]) if dom else "Mode"
@@ -705,39 +706,203 @@ class SmartHQModeSelect(SelectEntity):
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
         # Build initial options from coordinator config
+        self._mode_tokens: List[str] = []
         self._token_to_name: Dict[str, str] = {}
         self._name_to_token: Dict[str, str] = {}
         self._build_options_from_cfg(cfg)
 
-    def _build_options_from_cfg(self, cfg: dict) -> None:
+    @staticmethod
+    def _extract_mode_tokens(cfg: dict) -> List[str]:
         modes = cfg.get("supportedModes") or []
-        tokens = []
+        tokens: List[str] = []
         for m in modes:
             if isinstance(m, str):
                 tokens.append(m)
             elif isinstance(m, dict) and "token" in m:
                 tokens.append(str(m["token"]))
-        self._token_to_name = {t: _pretty(t) for t in tokens}
+        return tokens
+
+    def _is_convertible_drawer_selection(self) -> bool:
+        """Return True when this select chooses a convertible drawer mode.
+
+        The drawer mode-selection service has serviceDeviceType ending in
+        'convertibledrawer' (no '.modeN' suffix), while per-mode preset
+        temperature services have '...convertibledrawer.modeN'.
+        """
+        sdev = (self._sdev or "").lower()
+        if "convertibledrawer" not in sdev:
+            return False
+        return not sdev.split(".")[-1].startswith("mode")
+
+    def _find_convertible_drawer_mode_services(
+        self, tail: str
+    ) -> tuple[dict, dict]:
+        """Find (coordinator_svc, snapshot_svc) for convertibledrawer.<tail>."""
+        exact_sdev = f"{self._sdev.lower()}.{tail}" if self._sdev else ""
+        snap_services = _snapshot_for(self.hass, self._entry, self._device_id).get("services") or {}
+
+        def _match_rank(svc: dict) -> int:
+            if not isinstance(svc, dict) or svc.get("serviceType") != TEMPERATURE_SERVICE:
+                return 0
+            svc_sdev = (svc.get("serviceDeviceType") or "").lower()
+            if exact_sdev and svc_sdev == exact_sdev:
+                return 2
+            if "convertibledrawer" in svc_sdev and svc_sdev.split(".")[-1] == tail:
+                return 1
+            return 0
+
+        coord_svc: dict = {}
+        best_rank = 0
+        bucket = _bucket(self.hass, self._entry)
+        coordinator = bucket.get("coordinator")
+        if coordinator and coordinator.data:
+            dev_data = coordinator.data.get(self._device_id) or {}
+            for svc in (dev_data.get("item") or {}).get("services") or []:
+                rank = _match_rank(svc)
+                if rank > best_rank:
+                    best_rank = rank
+                    coord_svc = svc
+                    if rank == 2:
+                        break
+
+        snap_svc: dict = {}
+        if coord_svc:
+            sid = coord_svc.get("id") or coord_svc.get("serviceId") or ""
+            if sid and isinstance(snap_services.get(sid), dict):
+                snap_svc = snap_services[sid]
+
+        if not snap_svc:
+            best_snap_rank = 0
+            for svc in snap_services.values():
+                rank = _match_rank(svc)
+                if rank > best_snap_rank:
+                    best_snap_rank = rank
+                    snap_svc = svc
+                    if rank == 2:
+                        break
+
+        return coord_svc, snap_svc
+
+    def _get_convertible_drawer_mode_info(
+        self, mode_token: str
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Return (preset_label, formatted_temp) from the matching modeN service."""
+        tail = mode_token.split(".")[-1].lower()
+        if not (tail.startswith("mode") and tail[4:].isdigit()):
+            return None, None
+
+        coord_svc, snap_svc = self._find_convertible_drawer_mode_services(tail)
+        if not coord_svc and not snap_svc:
+            return None, None
+
+        snap_cfg = snap_svc.get("config") or {}
+        coord_cfg = coord_svc.get("config") or {}
+        raw_label = snap_cfg.get("label") or coord_cfg.get("label")
+        preset_label: Optional[str] = None
+        if isinstance(raw_label, str):
+            cleaned = raw_label.strip()
+            if cleaned and cleaned.lower() != "not used":
+                preset_label = cleaned
+
+        coord_state = coord_svc.get("state") or {}
+        raw_f = next(
+            (
+                val
+                for val in (
+                    snap_svc.get("fahrenheit"),
+                    coord_state.get("fahrenheit"),
+                    snap_cfg.get("fahrenheitDefault"),
+                    coord_cfg.get("fahrenheitDefault"),
+                )
+                if val is not None
+            ),
+            None,
+        )
+        raw_c = next(
+            (
+                val
+                for val in (
+                    snap_svc.get("celsiusConverted"),
+                    snap_svc.get("celsius"),
+                    coord_state.get("celsiusConverted"),
+                    coord_state.get("celsius"),
+                    snap_cfg.get("celsiusDefaultConverted"),
+                    coord_cfg.get("celsiusDefaultConverted"),
+                )
+                if val is not None
+            ),
+            None,
+        )
+
+        from .sensor import _device_temp_is_f
+
+        is_f = _device_temp_is_f(self.hass, self._entry, self._device_id)
+        temp_str: Optional[str] = None
+        try:
+            if is_f:
+                if raw_f is not None:
+                    temp_str = f"{round(float(raw_f))}°F"
+                elif raw_c is not None:
+                    temp_str = f"{round(float(raw_c) * 9 / 5 + 32)}°F"
+            else:
+                if raw_f is not None:
+                    temp_str = f"{round((float(raw_f) - 32) * 5 / 9)}°C"
+                elif raw_c is not None:
+                    temp_str = f"{round(float(raw_c))}°C"
+        except (TypeError, ValueError):
+            temp_str = None
+
+        return preset_label, temp_str
+
+    def _rebuild_options(self) -> None:
+        if not self._is_convertible_drawer_selection():
+            self._token_to_name = {t: _pretty(t) for t in self._mode_tokens}
+            self._name_to_token = {v: k for k, v in self._token_to_name.items()}
+            self._attr_options = list(self._name_to_token.keys())
+            return
+
+        raw_names: list[tuple[str, str]] = []
+        for token in self._mode_tokens:
+            preset_label, temp_str = self._get_convertible_drawer_mode_info(token)
+            base = preset_label or _pretty(token)
+            display = f"{base} ({temp_str})" if temp_str and temp_str not in base else base
+            raw_names.append((token, display))
+
+        counts: Dict[str, int] = {}
+        for _, display in raw_names:
+            counts[display] = counts.get(display, 0) + 1
+
+        token_to_name: Dict[str, str] = {}
+        used_names: set[str] = {display for _, display in raw_names if counts[display] == 1}
+        for token, display in raw_names:
+            if counts[display] > 1:
+                candidate = f"{_pretty(token)}: {display}"
+                if candidate in used_names:
+                    candidate = token
+            else:
+                candidate = display
+            token_to_name[token] = candidate
+            used_names.add(candidate)
+
+        self._token_to_name = token_to_name
         self._name_to_token = {v: k for k, v in self._token_to_name.items()}
         self._attr_options = list(self._name_to_token.keys())
+
+    def _build_options_from_cfg(self, cfg: dict) -> None:
+        self._mode_tokens = self._extract_mode_tokens(cfg)
+        self._rebuild_options()
 
     def _refresh_options_from_snapshot(self) -> None:
         """Update options from live WS snapshot (overrides coordinator config)."""
         snap = _snapshot_for(self.hass, self._entry, self._device_id)
         svc = (snap.get("services") or {}).get(self._service_id) or {}
         cfg = svc.get("config") or {}
-        modes = cfg.get("supportedModes") or []
-        if not modes:
-            return
-        tokens = []
-        for m in modes:
-            if isinstance(m, str):
-                tokens.append(m)
-            elif isinstance(m, dict) and "token" in m:
-                tokens.append(str(m["token"]))
-        self._token_to_name = {t: _pretty(t) for t in tokens}
-        self._name_to_token = {v: k for k, v in self._token_to_name.items()}
-        self._attr_options = list(self._name_to_token.keys())
+        tokens = self._extract_mode_tokens(cfg)
+        if tokens:
+            self._mode_tokens = tokens
+            self._rebuild_options()
+        elif self._is_convertible_drawer_selection():
+            self._rebuild_options()
 
     @property
     def current_option(self) -> Optional[str]:
