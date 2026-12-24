@@ -1,14 +1,22 @@
 {
   "title": "SmartHQ",
+  "application_credentials": {
+    "description": "Create an OAuth app in the [SmartHQ Developer Portal]({developer_portal_url}) to obtain your credentials:\n\n1. Sign in to the [SmartHQ Developer Portal]({developer_portal_url}), open **Apps**, and select **Add app**.\n1. Enter a globally unique **Machine name** (for example `homeassistant-yourname`). Do **not** use plain `homeassistant` — a name already taken by another user causes OAuth login to fail.\n1. Set **Callback URL** to `{redirect_url}`.\n1. Select **Add App**, then paste the resulting **Client ID** and **Client Secret** below."
+  },
   "config": {
     "step": {
       "pick_implementation": {
         "title": "Link your SmartHQ account",
-        "description": "Click **Link** to open the SmartHQ login page and authorize Home Assistant."
+        "description": "Click the **Link** button below to go to the SmartHQ login page and authorize Home Assistant."
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate SmartHQ",
+        "description": "Your SmartHQ session has expired. Click **Submit** to sign in again and restore the connection."
       }
     },
     "abort": {
-      "single_instance_allowed": "Only a single instance is allowed."
+      "single_instance_allowed": "This integration can only be added once.",
+      "reauth_successful": "Re-authentication was successful."
     }
   },
   "options": {

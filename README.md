@@ -110,40 +110,29 @@ Before adding the integration, you need to obtain OAuth2 credentials from SmartH
 
 <img width="1245" height="636" alt="image" src="https://github.com/user-attachments/assets/9d70bb9d-72d4-456c-a72c-ddd713edda7d" />
 
-#### Step 3: Add Credentials to Home Assistant
+#### Step 3: Add the SmartHQ Integration and Credentials
 1. In Home Assistant, go to **Settings** → **Devices & Services**
-2. Click the three-dot menu (⋮) in the top right
-3. Select **"Application Credentials"**
-4. Click **"Add application credential"** in the bottom right
-5. Search for and select **"SmartHQ"** in **"Integration"** section
-6. If you already have OAuth Client ID/Client Secret:
-   - Enter **Name**
-   - Enter your **Client ID** (OAuth2 Client ID)
-   - Enter your **Client Secret** (OAuth2 Client Secret)
-   - Click **"Add"**
-
-   <img width="544" height="655" alt="image" src="https://github.com/user-attachments/assets/425033db-7b29-4329-a819-9615b2dd0eca" />
-
-7. If you don't have credentials yet:
-   - Follow **Step 1** & **Step 2** and complete the app registration steps above
-   - Return and enter your credentials
-
-### 3. Add the SmartHQ Integration
-1. Go to **Settings** → **Devices & Services**
 2. Click **"+ Add Integration"**
 3. Search for and select **"SmartHQ"**
    - If the integration is not found in the list, restart HA then try again.
-4. You'll be redirected to SmartHQ login page
-5. Log in with your SmartHQ account
-6. If you see an **"Authorize"** window, click **"Authorize"** to grant Home Assistant access and click **"Save"**
+4. If you haven't saved SmartHQ credentials yet, Home Assistant automatically opens the **Add application credentials** dialog (with the portal link and Callback URL shown inline):
+   - Enter any **Name** (e.g., `SmartHQ`)
+   - Paste your **OAuth client ID** and **OAuth client secret** from Step 2
+   - Click **"Add"**
+
+   *(You can also add or remove credentials anytime under **Settings** → **Devices & Services** → ⋮ → **Application Credentials**.)*
+
+5. You'll be redirected to SmartHQ login page
+6. Log in with your SmartHQ account
+7. If you see an **"Authorize"** window, click **"Authorize"** to grant Home Assistant access and click **"Save"**
 
    <img width="742" height="308" alt="image" src="https://github.com/user-attachments/assets/21aff895-9903-45f1-add8-25baea30c9ed" />
 
-7. Click **"Link account"** to complete the setup
+8. Click **"Link account"** to complete the setup
 
    <img width="355" height="269" alt="image" src="https://github.com/user-attachments/assets/e7b7b933-7ce2-4fbb-a59f-da79c7d679d3" />
 
-8. Click **"Finish"** when you see the success message
+9. Click **"Finish"** when you see the success message
 
 Your SmartHQ devices will now appear in Home Assistant with entities automatically created based on each appliance's services!
 
