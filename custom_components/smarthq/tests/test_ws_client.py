@@ -94,3 +94,52 @@ async def test_reconnect_loop_never_exposes_the_access_token(caplog: pytest.LogC
     assert len(notifications) == 1
     assert "401" in notifications[0]
     assert TOKEN not in notifications[0]
+
+
+async def test_service_update_clears_stale_disabled_when_omitted_from_state() -> None:
+    """Incoming WS service state dicts without `disabled` clear a previously stored disabled flag."""
+    device_id = "test-device"
+    store = {
+        device_id: {
+            "snapshot": {
+                "services": {
+                    "svc-1": {
+                        "serviceType": "cloud.smarthq.service.toggle",
+                        "domainType": "cloud.smarthq.domain.available",
+                        "disabled": True,
+                        "on": False,
+                    }
+                }
+            }
+        }
+    }
+    websocket = SmartHQWebsocket(MagicMock(), api=MagicMock(), device_ids=[device_id], store=store)
+
+    # A metadata-only update without a `state` dict keeps the existing disabled flag.
+    with patch("custom_components.smarthq.ws_client.async_dispatcher_send"):
+        await websocket._on_message(
+            {
+                "kind": "pubsub#service",
+                "deviceId": device_id,
+                "serviceId": "svc-1",
+                "serviceType": "cloud.smarthq.service.toggle",
+                "domainType": "cloud.smarthq.domain.available",
+            }
+        )
+    assert store[device_id]["snapshot"]["services"]["svc-1"]["disabled"] is True
+
+    # A state update that omits `disabled` clears it.
+    with patch("custom_components.smarthq.ws_client.async_dispatcher_send"):
+        await websocket._on_message(
+            {
+                "kind": "pubsub#service",
+                "deviceId": device_id,
+                "serviceId": "svc-1",
+                "serviceType": "cloud.smarthq.service.toggle",
+                "domainType": "cloud.smarthq.domain.available",
+                "state": {"on": True},
+            }
+        )
+    svc = store[device_id]["snapshot"]["services"]["svc-1"]
+    assert "disabled" not in svc
+    assert svc["on"] is True

@@ -209,6 +209,19 @@ def _device_info_for(hass: HomeAssistant, entry: ConfigEntry, device_id: str) ->
     }
 
 
+def _is_service_disabled(
+    store: Dict[str, Any], device_id: str, service_id: str, svc: Dict[str, Any]
+) -> bool:
+    """Return True if the service's current state marks it disabled."""
+    snap_services = ((store.get(device_id) or {}).get("snapshot") or {}).get("services") or {}
+    snap_state = snap_services.get(service_id) if isinstance(snap_services, dict) else None
+    snap_state = snap_state if isinstance(snap_state, dict) else {}
+    svc_state = svc.get("state") if isinstance(svc.get("state"), dict) else {}
+    return bool(
+        snap_state["disabled"] if "disabled" in snap_state else svc_state.get("disabled")
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -226,6 +239,12 @@ async def async_setup_entry(
         return
 
     created: set[str] = set()
+    # Read-only toggle services skipped at startup because state.disabled=True.
+    # Keyed as device_id -> {unique_id: (service_id, label, device_class)} so
+    # _on_device_update can register them dynamically if disabled is later cleared.
+    pending_toggles: dict[
+        str, dict[str, tuple[str, str, Optional[BinarySensorDeviceClass]]]
+    ] = {}
     entities: List[BinarySensorEntity] = []
 
     # 1) Pre-register COMMON_ALERTS for every known device.
@@ -319,7 +338,6 @@ async def async_setup_entry(
                         continue
                     uid = make_unique_id(device_id, service_id, "toggle")
                     if uid not in created:
-                        created.add(uid)
                         cfg = svc.get("config") or {}
                         sdev = svc.get("serviceDeviceType") or ""
                         dom_tail = dom.split(".")[-1] if dom else ""
@@ -331,25 +349,18 @@ async def async_setup_entry(
                             default_label = "State"
                         label = entity_label(dev_name, sdev, cfg.get("label") or default_label)
                         dev_cls = _toggle_domain_device_class(dom)
-                        # Some appliances publish read-only toggle services for hardware
-                        # features they don't have (e.g. hot water on a non-hot-water
-                        # refrigerator) with state.disabled=True; disable them by default
-                        # in the registry so they don't appear permanently unavailable.
-                        snap_services = (
-                            (store.get(device_id) or {}).get("snapshot") or {}
-                        ).get("services") or {}
-                        snap_state = (
-                            snap_services.get(service_id)
-                            if isinstance(snap_services, dict)
-                            else None
-                        )
-                        snap_state = snap_state if isinstance(snap_state, dict) else {}
-                        svc_state = svc.get("state") if isinstance(svc.get("state"), dict) else {}
-                        is_disabled = bool(
-                            snap_state["disabled"]
-                            if "disabled" in snap_state
-                            else svc_state.get("disabled")
-                        )
+                        if _is_service_disabled(store, device_id, service_id, svc):
+                            # Some appliances publish read-only toggle services for hardware
+                            # features they don't have (e.g. hot water on a non-hot-water
+                            # refrigerator) with state.disabled=True; defer registration
+                            # unless a later WS update clears disabled.
+                            pending_toggles.setdefault(device_id, {})[uid] = (
+                                service_id,
+                                label,
+                                dev_cls,
+                            )
+                            continue
+                        created.add(uid)
                         coord_entities.append(
                             SmartHQToggleBinarySensor(
                                 hass,
@@ -359,7 +370,6 @@ async def async_setup_entry(
                                 label,
                                 uid,
                                 dev_cls,
-                                enabled_default=not is_disabled,
                             )
                         )
                     continue
@@ -457,17 +467,39 @@ async def async_setup_entry(
 
     @callback
     def _on_device_update() -> None:
-        """Handle device update signal to discover new alerts."""
+        """Handle device update signal to discover new alerts and enabled toggles."""
         for device_id in _known_devices(hass, entry):
-            new_list: List[SmartHQAlertBinarySensor] = []
+            new_list: List[BinarySensorEntity] = []
             for token in _iter_alert_tokens(hass, entry, device_id):
                 uid = f"{DOMAIN}:{device_id}:alert:{token}"
                 if uid in created:
                     continue
                 created.add(uid)
                 new_list.append(SmartHQAlertBinarySensor(hass, entry, device_id, token))
+            pending = pending_toggles.get(device_id)
+            if pending:
+                snap_services = (
+                    (_store(hass, entry).get(device_id) or {}).get("snapshot") or {}
+                ).get("services") or {}
+                if isinstance(snap_services, dict):
+                    for uid, (service_id, label, dev_cls) in list(pending.items()):
+                        if uid in created:
+                            pending.pop(uid, None)
+                            continue
+                        st = snap_services.get(service_id)
+                        if not isinstance(st, dict) or st.get("disabled") or "on" not in st:
+                            continue
+                        pending.pop(uid, None)
+                        created.add(uid)
+                        new_list.append(
+                            SmartHQToggleBinarySensor(
+                                hass, entry, device_id, service_id, label, uid, dev_cls
+                            )
+                        )
+                if not pending:
+                    pending_toggles.pop(device_id, None)
             if new_list:
-                _LOGGER.debug("[ALERT_ENTITIES] add %d for %s", len(new_list), device_id[:8])
+                _LOGGER.debug("[BINARY_SENSOR] dynamically add %d for %s", len(new_list), device_id[:8])
                 async_add_entities(new_list)
 
     for device_id in _known_devices(hass, entry):
@@ -690,7 +722,6 @@ class SmartHQToggleBinarySensor(BinarySensorEntity):
         label: str,
         unique_id: str,
         device_class: Optional[BinarySensorDeviceClass] = None,
-        enabled_default: bool = True,
     ) -> None:
         self.hass = hass
         self._entry = entry
@@ -700,7 +731,6 @@ class SmartHQToggleBinarySensor(BinarySensorEntity):
         self._attr_unique_id = unique_id
         if device_class is not None:
             self._attr_device_class = device_class
-        self._attr_entity_registry_enabled_default = enabled_default
 
     def _get_state(self) -> dict:
         store = _store(self.hass, self._entry)

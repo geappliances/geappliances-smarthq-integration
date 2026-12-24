@@ -49,8 +49,8 @@ def _extract_service_tuple(item: Dict[str, Any]) -> Tuple[str, str, str, Dict[st
         return None
     stype = str(item.get("serviceType") or "")
     dom = str(item.get("domainType") or "")
-    state = item.get("state") or {}
-    state = state if isinstance(state, dict) else {}
+    raw_state = item.get("state")
+    state = dict(raw_state) if isinstance(raw_state, dict) else {}
     return sid, stype, dom, state
 
 
@@ -1422,6 +1422,7 @@ class SmartHQWebsocket:
         # Handle service update
         changed = False
         svc_states: Dict[str, Dict[str, Any]] = {}
+        clear_disabled: set[str] = set()
         index: Dict[tuple, str] = {}
 
         # When multiple services come at once
@@ -1431,13 +1432,15 @@ class SmartHQWebsocket:
                 if not tup:
                     continue
                 sid, stype, dom, state = tup
-                
+                if isinstance(item.get("state"), dict) and "disabled" not in item["state"]:
+                    clear_disabled.add(sid)
+
                 # Preserve metadata in state (used when sending commands)
                 state["serviceType"] = stype
                 state["domainType"] = dom
                 if "serviceDeviceType" in item:
                     state["serviceDeviceType"] = item["serviceDeviceType"]
-                
+
                 svc_states[sid] = state
                 if stype and dom:
                     index[(stype, dom)] = sid
@@ -1449,13 +1452,15 @@ class SmartHQWebsocket:
             tup = _extract_service_tuple(item)
             if tup:
                 sid, stype, dom, state = tup
-                
+                if isinstance(item.get("state"), dict) and "disabled" not in item["state"]:
+                    clear_disabled.add(sid)
+
                 # Preserve metadata in state
                 state["serviceType"] = stype
                 state["domainType"] = dom
                 if "serviceDeviceType" in item:
                     state["serviceDeviceType"] = item["serviceDeviceType"]
-                
+
                 svc_states[sid] = state
                 if stype and dom:
                     index[(stype, dom)] = sid
@@ -1489,6 +1494,8 @@ class SmartHQWebsocket:
             cur_services = snap.setdefault("services", {})
             for sid, st in svc_states.items():
                 base = dict(cur_services.get(sid) or {})
+                if sid in clear_disabled:
+                    base.pop("disabled", None)
                 base.update(st)
                 cur_services[sid] = base
 
