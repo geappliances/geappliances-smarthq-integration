@@ -331,9 +331,35 @@ async def async_setup_entry(
                             default_label = "State"
                         label = entity_label(dev_name, sdev, cfg.get("label") or default_label)
                         dev_cls = _toggle_domain_device_class(dom)
+                        # Some appliances publish read-only toggle services for hardware
+                        # features they don't have (e.g. hot water on a non-hot-water
+                        # refrigerator) with state.disabled=True; disable them by default
+                        # in the registry so they don't appear permanently unavailable.
+                        snap_services = (
+                            (store.get(device_id) or {}).get("snapshot") or {}
+                        ).get("services") or {}
+                        snap_state = (
+                            snap_services.get(service_id)
+                            if isinstance(snap_services, dict)
+                            else None
+                        )
+                        snap_state = snap_state if isinstance(snap_state, dict) else {}
+                        svc_state = svc.get("state") if isinstance(svc.get("state"), dict) else {}
+                        is_disabled = bool(
+                            snap_state["disabled"]
+                            if "disabled" in snap_state
+                            else svc_state.get("disabled")
+                        )
                         coord_entities.append(
                             SmartHQToggleBinarySensor(
-                                hass, entry, device_id, service_id, label, uid, dev_cls
+                                hass,
+                                entry,
+                                device_id,
+                                service_id,
+                                label,
+                                uid,
+                                dev_cls,
+                                enabled_default=not is_disabled,
                             )
                         )
                     continue
@@ -664,6 +690,7 @@ class SmartHQToggleBinarySensor(BinarySensorEntity):
         label: str,
         unique_id: str,
         device_class: Optional[BinarySensorDeviceClass] = None,
+        enabled_default: bool = True,
     ) -> None:
         self.hass = hass
         self._entry = entry
@@ -673,6 +700,7 @@ class SmartHQToggleBinarySensor(BinarySensorEntity):
         self._attr_unique_id = unique_id
         if device_class is not None:
             self._attr_device_class = device_class
+        self._attr_entity_registry_enabled_default = enabled_default
 
     def _get_state(self) -> dict:
         store = _store(self.hass, self._entry)

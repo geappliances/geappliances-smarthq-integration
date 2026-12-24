@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import setup_test_component_platform
@@ -227,25 +228,30 @@ async def test_readonly_toggle_services_exposed_as_binary_sensors(hass) -> None:
     assert leak.device_class == BinarySensorDeviceClass.MOISTURE
     assert leak.is_on is False
     assert leak.available is True
+    assert leak.entity_registry_enabled_default is True
 
     pitcher_full = by_uid[make_unique_id(DEVICE_ID, "svc-pfull", "toggle")]
     assert pitcher_full._attr_name == "Autofill Pitcher Full"
     assert pitcher_full.device_class is None
     assert pitcher_full.is_on is True
+    assert pitcher_full.entity_registry_enabled_default is True
 
     presence = by_uid[make_unique_id(DEVICE_ID, "svc-pres", "toggle")]
     assert presence._attr_name == "Autofill Pitcher Presence"
     assert presence.device_class is None
     assert presence.is_on is True
+    assert presence.entity_registry_enabled_default is True
 
     ice_full = by_uid[make_unique_id(DEVICE_ID, "svc-ifull", "toggle")]
     assert ice_full._attr_name == "Freezer Ice Maker Full"
     assert ice_full.device_class is None
     assert ice_full.is_on is True
+    assert ice_full.entity_registry_enabled_default is True
 
     hotwater = by_uid[make_unique_id(DEVICE_ID, "svc-hw", "toggle")]
     assert hotwater._attr_name == "Hot Water Available"
     assert hotwater.available is False
+    assert hotwater.entity_registry_enabled_default is False
 
     # Writable toggle stays on switch.py and is not created as a binary_sensor.
     assert make_unique_id(DEVICE_ID, "svc-power", "toggle") not in by_uid
@@ -298,3 +304,78 @@ async def test_readonly_toggle_binary_sensor_live_updates_in_ha(hass) -> None:
     async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED.format(device_id=DEVICE_ID))
     await hass.async_block_till_done()
     assert hass.states.get(sensor.entity_id).state == "unavailable"
+
+
+async def test_disabled_readonly_toggle_registered_disabled_by_default_in_ha(hass) -> None:
+    """A read-only toggle disabled at discovery is registered disabled by default in HA."""
+    services = [
+        _toggle_service(
+            "svc-hw",
+            "cloud.smarthq.domain.available",
+            "cloud.smarthq.device.refrigerator.hotwater",
+            on=False,
+            disabled=True,
+        ),
+    ]
+    entities, _ = await _discover_binary_sensors(hass, services)
+    sensor = entities[0]
+    assert sensor.entity_registry_enabled_default is False
+
+    setup_test_component_platform(hass, "binary_sensor", [sensor])
+    assert await async_setup_component(hass, "binary_sensor", {"binary_sensor": {"platform": "test"}})
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    reg_entry = registry.async_get_entity_id("binary_sensor", "test", sensor.unique_id)
+    assert reg_entry is not None
+    entry_obj = registry.async_get(reg_entry)
+    assert entry_obj is not None
+    assert entry_obj.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(reg_entry) is None
+
+
+async def test_readonly_toggle_snapshot_disabled_overrides_coordinator_state(hass) -> None:
+    """Snapshot disabled state takes precedence over coordinator initial state at discovery."""
+    svc = _toggle_service(
+        "svc-hw",
+        "cloud.smarthq.domain.available",
+        "cloud.smarthq.device.refrigerator.hotwater",
+        on=False,
+        disabled=True,
+    )
+    entry = MagicMock()
+    entry.entry_id = "test-entry"
+    hass.data[DOMAIN] = {
+        entry.entry_id: {
+            "coordinator": MagicMock(
+                data={
+                    DEVICE_ID: {
+                        "info": {"nickname": "Refrigerator"},
+                        "item": {"services": [svc]},
+                    }
+                }
+            ),
+            "store": {
+                DEVICE_ID: {
+                    "info": {"nickname": "Refrigerator"},
+                    "snapshot": {
+                        "services": {
+                            "svc-hw": {
+                                "on": True,
+                                "disabled": False,
+                                "serviceType": TOGGLE_SERVICE,
+                                "domainType": "cloud.smarthq.domain.available",
+                                "serviceDeviceType": "cloud.smarthq.device.refrigerator.hotwater",
+                            }
+                        }
+                    },
+                }
+            },
+        }
+    }
+    added: list = []
+    await async_setup_entry(hass, entry, lambda entities, **kwargs: added.extend(entities))
+    toggles = [e for e in added if isinstance(e, SmartHQToggleBinarySensor)]
+    assert len(toggles) == 1
+    assert toggles[0].entity_registry_enabled_default is True
+    assert toggles[0].available is True
