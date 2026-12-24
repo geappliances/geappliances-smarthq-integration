@@ -44,6 +44,9 @@ def test_sdev_prefix_components():
     assert sdev_prefix(f"{FRIDGE}.freshfood") == "Fresh Food"
     assert sdev_prefix(f"{FRIDGE}.freezer") == "Freezer"
     assert sdev_prefix(f"{FRIDGE}.convertibledrawer.mode2") == "Convertible Drawer Mode 2"
+    assert sdev_prefix("cloud.smarthq.device.autofill.pitcher") == "Autofill Pitcher"
+    assert sdev_prefix("cloud.smarthq.device.icemaker.freezer") == "Freezer Ice Maker"
+    assert sdev_prefix("cloud.smarthq.device.icemaker.freshfood") == "Fresh Food Ice Maker"
 
 
 def test_sdev_prefix_appliance_itself_has_none():
