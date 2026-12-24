@@ -107,6 +107,7 @@ _SDEV_COMPONENT_LABELS: dict[str, str] = {
     "probe":        "Probe",
     "cavity":       "Cavity",
     "drawer":       "Drawer",
+    "convertibledrawer": "Convertible Drawer",
     "pantry":       "Pantry",
     "waterfilter":  "Water Filter",
     "fridgefocus":  "Fridge Focus",
@@ -163,6 +164,7 @@ def sdev_prefix(sdev: str) -> str:
     Examples:
       "cloud.smarthq.device.refrigerator.freshfood"              → "Fresh Food"
       "cloud.smarthq.device.refrigerator.freezer"                → "Freezer"
+      "cloud.smarthq.device.refrigerator.convertibledrawer"      → "Convertible Drawer"
       "cloud.smarthq.device.refrigerator.convertibledrawer.mode2"→ "Convertible Drawer Mode 2"
       "cloud.smarthq.device.refrigerator"                        → ""
       "cloud.smarthq.device.washer"                              → ""
@@ -177,7 +179,7 @@ def sdev_prefix(sdev: str) -> str:
     if not sdev:
         return ""
     # Special case: convertibledrawer.modeN
-    if "convertibledrawer" in sdev:
+    if "convertibledrawer" in sdev.lower():
         last = sdev.split(".")[-1].lower()
         if last.startswith("mode"):
             n = last[4:]

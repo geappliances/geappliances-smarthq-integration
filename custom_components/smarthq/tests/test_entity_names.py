@@ -43,6 +43,9 @@ def test_strip_device_name_without_device_name():
 def test_sdev_prefix_components():
     assert sdev_prefix(f"{FRIDGE}.freshfood") == "Fresh Food"
     assert sdev_prefix(f"{FRIDGE}.freezer") == "Freezer"
+    assert sdev_prefix(f"{FRIDGE}.convertibledrawer") == "Convertible Drawer"
+    assert sdev_prefix("cloud.smarthq.device.convertibledrawer") == "Convertible Drawer"
+    assert sdev_prefix(f"{FRIDGE}.convertibledrawer.2") == "Convertible Drawer 2"
     assert sdev_prefix(f"{FRIDGE}.convertibledrawer.mode2") == "Convertible Drawer Mode 2"
 
 
