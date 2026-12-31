@@ -5,13 +5,16 @@ from unittest.mock import create_autospec, patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.components.update import UpdateEntityFeature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.smarthq.api import SmartHQApi
 from custom_components.smarthq.const import DEFAULT_OPTIONS, DOMAIN
-from custom_components.smarthq.service_registry import CMD_TOGGLE_SET, TOGGLE_SERVICE
+from custom_components.smarthq.dispatcher import SIGNAL_DEVICE_UPDATED
+from custom_components.smarthq.service_registry import CMD_FIRMWARE_UPGRADE, CMD_TOGGLE_SET, FIRMWARE_SERVICE, TOGGLE_SERVICE
 from custom_components.smarthq.ws_client import SmartHQWebsocket
 
 from .const import MOCK_CONFIG
@@ -136,6 +139,109 @@ async def test_unload_entry(
     mock_ws.stop.assert_awaited_once()
     assert polling_task.done()
     assert config_entry.entry_id not in hass.data[DOMAIN]
+
+
+async def test_sourdough_appliance_firmware_update_and_device_info(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_api: SmartHQApi,
+    mock_ws: SmartHQWebsocket,
+    device_registry: dr.DeviceRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """Firmware comes from the appliance service, not the separate Wi-Fi service."""
+    mock_api.async_list_devices.return_value = [{
+        **DEVICE, "deviceType": "cloud.smarthq.device.sourdoughstarter", "firmwareRevision": None,
+    }]
+    mock_api.async_get_device_item.return_value = {
+        "deviceId": DEVICE_ID,
+        "deviceType": "cloud.smarthq.device.sourdoughstarter",
+        "services": [
+            {
+                "serviceId": "wifi-fw", "serviceType": FIRMWARE_SERVICE,
+                "domainType": "cloud.smarthq.domain.firmware",
+                "serviceDeviceType": "cloud.smarthq.device.wifi",
+                "supportedCommands": [CMD_FIRMWARE_UPGRADE],
+                "state": {"versionCurrent": "0.005.15.174", "disabled": True},
+            },
+            {
+                "serviceId": "appliance-fw", "serviceType": FIRMWARE_SERVICE,
+                "domainType": "cloud.smarthq.domain.firmware",
+                "serviceDeviceType": "cloud.smarthq.device.appliance",
+                "supportedCommands": [CMD_FIRMWARE_UPGRADE],
+                "state": {
+                    "versionCurrent": "45.0.17.004", "upgradeStatus": "cloud.smarthq.type.upgrade.idle",
+                    "disabled": True,
+                },
+            },
+        ],
+    }
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = entity_registry.async_get_entity_id("update", DOMAIN, f"{DEVICE_ID}_appliance-fw_firmware_update")
+    assert entity_id is not None
+    assert entity_registry.async_get_entity_id("update", DOMAIN, f"{DEVICE_ID}_wifi-fw_firmware_update") is None
+    assert entity_registry.async_get_entity_id("button", DOMAIN, f"{DEVICE_ID}_appliance-fw_firmware_upgrade") is None
+    assert entity_registry.async_get_entity_id("button", DOMAIN, f"{DEVICE_ID}_wifi-fw_firmware_upgrade") is None
+    state = hass.states.get(entity_id)
+    assert state.state == "unknown"
+    assert state.attributes["installed_version"] == "45.0.17.004"
+    assert state.attributes["latest_version"] is None
+    assert state.attributes["supported_features"] == 0
+    device = dr.async_entries_for_config_entry(device_registry, config_entry.entry_id)[0]
+    assert device.sw_version == "45.0.17.004"
+
+    firmware = hass.data[DOMAIN][config_entry.entry_id]["store"][DEVICE_ID]["snapshot"]["services"]["appliance-fw"]
+    firmware.update({"versionAvailable": "46.0.0", "versionCurrent": "45.0.18", "disabled": False})
+    async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED.format(device_id=DEVICE_ID))
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state.state == "on"
+    assert state.attributes["installed_version"] == "45.0.18"
+    assert state.attributes["latest_version"] == "46.0.0"
+    assert device_registry.async_get(device.id).sw_version == "45.0.18"
+    assert hass.data[DOMAIN][config_entry.entry_id]["store"][DEVICE_ID]["info"]["firmwareRevision"] == "45.0.18"
+    assert state.attributes["supported_features"] == UpdateEntityFeature.INSTALL
+    await hass.services.async_call("update", "install", {"entity_id": entity_id}, blocking=True)
+    mock_ws.async_send_service_command.assert_awaited_once_with(
+        device_id=DEVICE_ID,
+        service=mock_api.async_get_device_item.return_value["services"][1],
+        command_type=CMD_FIRMWARE_UPGRADE,
+        command_params={},
+    )
+
+    firmware["versionAvailable"] = "45.0.18"
+    async_dispatcher_send(hass, SIGNAL_DEVICE_UPDATED.format(device_id=DEVICE_ID))
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == "off"
+
+
+async def test_sourdough_wifi_firmware_does_not_replace_appliance_info(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_api: SmartHQApi,
+    mock_ws: SmartHQWebsocket,
+    device_registry: dr.DeviceRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    mock_api.async_list_devices.return_value = [{
+        **DEVICE, "deviceType": "cloud.smarthq.device.sourdoughstarter", "firmwareRevision": "appliance-version",
+    }]
+    mock_api.async_get_device_item.return_value = {
+        "deviceType": "cloud.smarthq.device.sourdoughstarter",
+        "services": [{
+            "serviceId": "wifi-fw", "serviceType": FIRMWARE_SERVICE,
+            "serviceDeviceType": "cloud.smarthq.device.wifi",
+            "supportedCommands": [CMD_FIRMWARE_UPGRADE],
+            "state": {"versionCurrent": "wifi-version"},
+        }],
+    }
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert entity_registry.async_get_entity_id("update", DOMAIN, f"{DEVICE_ID}_wifi-fw_firmware_update") is None
+    assert hass.data[DOMAIN][config_entry.entry_id]["store"][DEVICE_ID]["info"]["firmwareRevision"] == "appliance-version"
+    assert dr.async_entries_for_config_entry(device_registry, config_entry.entry_id)[0].sw_version != "wifi-version"
 
 
 async def test_setup_auth_failure_starts_reauth(

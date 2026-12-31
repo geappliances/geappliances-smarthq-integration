@@ -61,6 +61,7 @@ This means **no hardcoded device support is needed** — any appliance commissio
 | `brew.mode.v1` | *(read-only)* | **sensor** |
 | `coffeebrewer.v1/v2` | `set` | **select**, **button**, **binary_sensor** |
 | `cycletimer` | *(read-only)* | **sensor** |
+| `sourdoughstarter.v1` | *(read-only)* | **sensor** |
 | `stopwatch` | *(read-only)* | **sensor** |
 | Settings API (BOOLEAN) | REST PUT/PATCH | **switch** (notifications/alerts) |
 
@@ -152,6 +153,15 @@ Your SmartHQ devices will now appear in Home Assistant with entities automatical
 ## Supported Devices
 
 Because entity creation is **fully service-driven**, any SmartHQ-commissioned appliance whose service types are handled by this integration will work automatically. The devices below have been verified and tested.
+
+### Sourdough Sidekick (SSKW01B)
+- **Sensors**: Starter mode and state, goal day and time, goal amount, starter mass, feeding frequency, ambient temperature, and feed, completion, and full timers
+- **Binary sensor**: Crock present
+- **Update**: Appliance firmware version, update availability, and installation when supported
+- **Selects**: Temperature units, temperature offset, volume, and display brightness
+- **Switches (Alerts)**: Notification settings exposed by SmartHQ
+
+Available entities depend on the services and fields reported by the appliance. The starter service is read-only.
 
 ### Indoor Smoker (Arden)
 - **Sensors**: Cavity temperature, Probe temperature, Cook time remaining, Preheat progress, Signal strength, Firmware version

@@ -287,6 +287,21 @@ async def async_setup_entry(
                     # of skipping it (switch.py only creates a switch when
                     # CMD_TOGGLE_SET is present, so this is mutually exclusive).
                     dom = svc.get("domainType") or ""
+                    if (
+                        CMD_TOGGLE_SET not in cmds
+                        and dom == "cloud.smarthq.domain.presence"
+                        and svc.get("serviceDeviceType") == "cloud.smarthq.device.crock"
+                    ):
+                        uid = make_unique_id(device_id, service_id, "crock_present")
+                        if uid not in created:
+                            created.add(uid)
+                            coord_entities.append(
+                                SmartHQDishwasherFaultBinarySensor(
+                                    hass, entry, device_id, service_id,
+                                    "Crock Present", "on", None, uid,
+                                )
+                            )
+                        continue
                     # Read-only toggle on the door domain: some appliances report
                     # door state this way rather than via DOOR_SERVICE (e.g. the
                     # Fisher & Paykel dishwasher publishes cloud.smarthq.domain.door

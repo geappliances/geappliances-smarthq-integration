@@ -246,8 +246,14 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 # All writable temperature services are exposed as select entities.
                 # The app UI always uses a stepped integer list (API min/max);
                 # a free-form number input is never shown regardless of range.
-                min_f = float(cfg.get("fahrenheitMinimum") or cfg.get("fahrenheitMin") or 32)
-                max_f = float(cfg.get("fahrenheitMaximum") or cfg.get("fahrenheitMax") or 500)
+                min_f = cfg.get("fahrenheitMinimum")
+                max_f = cfg.get("fahrenheitMaximum")
+                if min_f is None:
+                    min_f = cfg.get("fahrenheitMin")
+                if max_f is None:
+                    max_f = cfg.get("fahrenheitMax")
+                min_f = float(min_f if min_f is not None else 32)
+                max_f = float(max_f if max_f is not None else 500)
                 _sdev = svc.get("serviceDeviceType") or ""
                 _base = cfg.get("label") or dom.split(".")[-1].replace("_", " ").title()
                 _prefix = sdev_prefix(_sdev)
@@ -268,6 +274,9 @@ async def async_setup_entry(hass, entry, async_add_entities):
                     unique_id=make_unique_id(device_id, service_id, "temp_setpoint_select"),
                     warm_mode_only=warm_mode_only,
                     disabled_by_default=_disabled_by_default,
+                    is_offset=dom == "cloud.smarthq.domain.offset",
+                    min_c=cfg.get("celsiusMinimum"),
+                    max_c=cfg.get("celsiusMaximum"),
                 ))
 
             # ── standard mode select ────────────────────────────────────────
@@ -1740,7 +1749,8 @@ class SmartHQTemperatureSetpointSelect(SelectEntity):
 
     def __init__(self, hass, entry, client, device_id, service_id,
                  dev_name, label, min_f: float, max_f: float, unique_id,
-                 warm_mode_only: bool = False, disabled_by_default: bool = False):
+                 warm_mode_only: bool = False, disabled_by_default: bool = False,
+                 is_offset: bool = False, min_c: float | None = None, max_c: float | None = None):
         self.hass = hass
         self._entry = entry
         self._client = client
@@ -1748,6 +1758,9 @@ class SmartHQTemperatureSetpointSelect(SelectEntity):
         self._service_id = service_id
         self._min_f = min_f
         self._max_f = max_f
+        self._is_offset = is_offset
+        self._min_c = min_c
+        self._max_c = max_c
         self._warm_mode_only = warm_mode_only
         self._attr_unique_id = unique_id
         self._attr_name = strip_device_name(dev_name, label)
@@ -1765,6 +1778,8 @@ class SmartHQTemperatureSetpointSelect(SelectEntity):
     def _f_to_display(self, f: float) -> int:
         if self._is_f():
             return round(f)
+        if self._is_offset:
+            return round(f * 5 / 9)
         return round((f - 32) * 5 / 9)
 
     def _display_to_f(self, v: int) -> int:
@@ -1773,12 +1788,18 @@ class SmartHQTemperatureSetpointSelect(SelectEntity):
         # (e.g. 134.6), which the device silently ignores.
         if self._is_f():
             return v
+        if self._is_offset:
+            return round(v * 9 / 5)
         return round(v * 9 / 5 + 32)
 
     def _display_min(self) -> int:
+        if self._is_offset and not self._is_f() and self._min_c is not None:
+            return round(self._min_c)
         return self._f_to_display(self._min_f)
 
     def _display_max(self) -> int:
+        if self._is_offset and not self._is_f() and self._max_c is not None:
+            return round(self._max_c)
         return self._f_to_display(self._max_f)
 
     def _get_state(self) -> dict:

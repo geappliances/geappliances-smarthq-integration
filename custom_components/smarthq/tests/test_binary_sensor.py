@@ -1,13 +1,16 @@
 """Tests for the SmartHQ binary_sensor platform."""
 
+import asyncio
 from unittest.mock import MagicMock, patch
 
 from custom_components.smarthq.binary_sensor import (
     SmartHQAlertBinarySensor,
     SmartHQDoorBinarySensor,
     _registered_alert_tokens,
+    async_setup_entry,
 )
 from custom_components.smarthq.const import DOMAIN
+from custom_components.smarthq.service_registry import CMD_TOGGLE_SET, TOGGLE_SERVICE
 
 DEVICE_ID = "test-device"
 SERVICE_ID = "test-door"
@@ -116,3 +119,35 @@ def test_registered_alert_tokens_filters_by_device_and_platform():
     with patch("custom_components.smarthq.binary_sensor.er") as er:
         er.async_entries_for_config_entry.return_value = entries
         assert list(_registered_alert_tokens(MagicMock(), entry, DEVICE_ID)) == [DOOR_ALERT]
+
+
+def test_sourdough_crock_presence_is_read_only_and_tracks_changes():
+    service = {
+        "serviceId": "crock",
+        "serviceType": TOGGLE_SERVICE,
+        "domainType": "cloud.smarthq.domain.presence",
+        "serviceDeviceType": "cloud.smarthq.device.crock",
+        "supportedCommands": [],
+    }
+    hass = MagicMock()
+    entry = MagicMock(entry_id="test-entry")
+    state = {"on": True}
+    hass.data = {DOMAIN: {"test-entry": {
+        "coordinator": MagicMock(data={DEVICE_ID: {"item": {"services": [service]}}}),
+        "store": {DEVICE_ID: {"snapshot": {"services": {"crock": state}}}},
+    }}}
+    added = []
+    with patch("custom_components.smarthq.binary_sensor.er"):
+        asyncio.run(async_setup_entry(hass, entry, lambda entities, **kwargs: added.extend(entities)))
+    crock = next(entity for entity in added if entity.name == "Crock Present")
+    assert crock.available and crock.is_on
+    state["on"] = False
+    assert crock.available and not crock.is_on
+    state.clear()
+    assert not crock.available
+
+    service["supportedCommands"] = [CMD_TOGGLE_SET]
+    added.clear()
+    with patch("custom_components.smarthq.binary_sensor.er"):
+        asyncio.run(async_setup_entry(hass, entry, lambda entities, **kwargs: added.extend(entities)))
+    assert not any(entity.name == "Crock Present" for entity in added)
