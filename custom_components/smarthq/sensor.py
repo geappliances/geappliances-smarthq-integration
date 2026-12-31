@@ -1087,6 +1087,21 @@ class SmartHQLaundryStateSensor(SmartHQServiceSensor):
         return {"raw": raw} if raw is not None else {}
 
 
+class SmartHQSourdoughEnumSensor(SmartHQLaundryStateSensor):
+    """Keep multi-word SmartHQ enum values intact."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._attr_icon = "mdi:bread-slice"
+
+    @property
+    def native_value(self):
+        value = self._get_state().get(self._state_key)
+        if isinstance(value, str) and value.startswith("cloud.smarthq.type."):
+            return value.removeprefix("cloud.smarthq.type.").split(".", 1)[-1].replace(".", " ").upper()
+        return value
+
+
 # Icon map for laundry state fields
 _LAUNDRY_STATE_ICONS: dict[str, str] = {
     "runStatus":           "mdi:washing-machine",
@@ -1346,7 +1361,7 @@ class _SF:
 
     key: str                                   # state_key to read from WS snapshot
     uid: str                                   # unique_id suffix
-    cls: str                                   # "L"=LaundryStateSensor "S"=ServiceSensor "T"=RawTempSensor
+    cls: str                                   # "L"=enum, "D"=sourdough enum, "S"=service, "T"=temperature
     dev_cls: Any = None                        # SensorDeviceClass.* or None
     unit: Any = None                           # unit string or None
     cat: Optional[EntityCategory] = None       # entity_category
@@ -1530,10 +1545,14 @@ _STANDARD_SENSOR_SPECS: dict[str, list[_SF]] = {
     ],
     # ── sourdoughstarter.v1 ────────────────────────────────────────────────
     SOURDOUGHSTARTER_SERVICE: [
-        _SF("state",           "sourdough_state",   "L"),
-        _SF("mode",            "sourdough_mode",    "L"),
-        _SF("goalTimeHours",   "sourdough_goal_h",  "L"),
-        _SF("goalTimeMinutes", "sourdough_goal_m",  "L"),
+        _SF("state",           "sourdough_state",   "D"),
+        _SF("mode",            "sourdough_mode",    "D"),
+        _SF("goalDay",         "sourdough_goal_day", "D"),
+        _SF("goalTimeHours",   "sourdough_goal_h",  "S"),
+        _SF("goalTimeMinutes", "sourdough_goal_m",  "S"),
+        _SF("goalAmount",      "sourdough_goal_amount", "S"),
+        _SF("starterMass",     "sourdough_starter_mass", "S"),
+        _SF("feedingFrequency", "sourdough_feeding_frequency", "S"),
         _SF("flourRatio",      "sourdough_flour",   "L"),
         _SF("waterRatio",      "sourdough_water",   "L"),
         _SF("starterRatio",    "sourdough_starter", "L"),
@@ -1668,16 +1687,33 @@ def _build_standard_sensors(
     existing_uids: set[str],
     used_pairs: Optional[set] = None,
     sdev: str = "",
+    dom: str = "",
+    config: Optional[dict] = None,
+    state: Optional[dict] = None,
 ) -> list[SensorEntity]:
     """Create sensor entities for a standard (data-driven) serviceType."""
     result: list[SensorEntity] = []
     for f in _STANDARD_SENSOR_SPECS.get(stype, []):
+        if (
+            stype == CYCLETIMER_SERVICE
+            and sdev == "cloud.smarthq.device.sourdoughstarter"
+            and f.key == "secondsElapsed"
+            and f.key not in (state or {})
+            and f.key not in ((_snapshot_for(hass, entry, device_id).get("services") or {}).get(service_id) or {})
+        ):
+            continue
         uid = make_unique_id(device_id, service_id, f.uid)
         if uid in existing_uids:
             continue
-        label = entity_label(dev_name, sdev, f.label if f.label else _camel_to_words(f.key))
-        if f.cls == "L":
-            entity: SensorEntity = SmartHQLaundryStateSensor(
+        base_label = f.label if f.label else _camel_to_words(f.key)
+        if stype == CYCLETIMER_SERVICE and sdev == "cloud.smarthq.device.sourdoughstarter":
+            domain_name = dom.rsplit(".", 1)[-1]
+            if domain_name in {"feed", "complete", "full"}:
+                base_label = f"{domain_name.title()} {base_label}"
+        label = entity_label(dev_name, sdev, base_label)
+        if f.cls in {"L", "D"}:
+            sensor_class = SmartHQSourdoughEnumSensor if f.cls == "D" else SmartHQLaundryStateSensor
+            entity: SensorEntity = sensor_class(
                 hass, entry, device_id, service_id, dev_name, label, f.key, uid,
                 translation_key=_make_translation_key(label),
             )
@@ -1692,9 +1728,17 @@ def _build_standard_sensors(
                 kwargs["entity_category"] = f.cat
             if not f.enabled:
                 kwargs["enabled_default"] = False
+            dev_cls, unit = f.dev_cls, f.unit
+            if (
+                stype == SOURDOUGHSTARTER_SERVICE
+                and f.key in {"goalAmount", "starterMass"}
+                and (config or {}).get("weightUnits") == "cloud.smarthq.type.weightunits.grams"
+            ):
+                dev_cls, unit = SensorDeviceClass.WEIGHT, UnitOfMass.GRAMS
+                kwargs["state_class"] = SensorStateClass.MEASUREMENT
             entity = SmartHQServiceSensor(
                 hass, entry, device_id, service_id, dev_name,
-                label, f.key, f.dev_cls, f.unit, uid, **kwargs,
+                label, f.key, dev_cls, unit, uid, **kwargs,
                 translation_key=_make_translation_key(label),
             )
         result.append(entity)
@@ -1890,7 +1934,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
                     entities.extend(_build_standard_sensors(
                         hass, entry, device_id, service_id, dev_name, stype, existing_uids,
                         used_pairs,
-                        sdev=sdev,
+                        sdev=sdev, dom=dom, config=cfg, state=svc.get("state"),
                     ))
 
 

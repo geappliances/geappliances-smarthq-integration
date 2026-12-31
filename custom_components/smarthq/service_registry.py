@@ -527,10 +527,12 @@ SERVICE_MAPPING: dict[str, dict] = {
     # CUSTOM mappings — dedicated hand-written entity classes
     # ------------------------------------------------------------------
 
-    # FIRMWARE_SERVICE is intentionally excluded (blocked):
-    # Firmware update is a sensitive operation that should not be exposed
-    # as a general HA entity. Kept here as a comment for documentation.
-    # FIRMWARE_SERVICE → blocked
+    # Firmware updates are handled by the update platform.
+    FIRMWARE_SERVICE: {
+        "type": "custom",
+        "platform": "update",
+        "handler": "SmartHQFirmwareUpdate",
+    },
 
     COOKING_MODE_SERVICE: {
         "type": "custom",

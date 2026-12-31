@@ -4,11 +4,12 @@ import asyncio
 from unittest.mock import MagicMock
 
 import pytest
-from homeassistant.const import UnitOfTemperature
+from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+from homeassistant.const import UnitOfMass, UnitOfTemperature
 
 from custom_components.smarthq.const import DOMAIN, OPTION_SHOW_ALT_TEMPS
-from custom_components.smarthq.sensor import SmartHQTempSensor, async_setup_entry
-from custom_components.smarthq.service_registry import TEMPERATURE_SERVICE
+from custom_components.smarthq.sensor import SmartHQTempSensor, _build_standard_sensors, async_setup_entry
+from custom_components.smarthq.service_registry import CYCLETIMER_SERVICE, SOURDOUGHSTARTER_SERVICE, TEMPERATURE_SERVICE
 
 
 def _discover_temperature_entities(
@@ -181,3 +182,118 @@ def test_temperature_services_fall_back_to_rest_state(device_is_fahrenheit, show
     for entity in entities:
         reports_fahrenheit = entity.native_unit_of_measurement == UnitOfTemperature.FAHRENHEIT
         assert entity.native_value == (73 if reports_fahrenheit else 22.8)
+
+
+def test_sourdough_fields_and_timers_follow_snapshot_updates():
+    state = {
+        "state": "cloud.smarthq.type.runstatus.in.progress",
+        "mode": "cloud.smarthq.type.mode.auto",
+        "goalDay": "cloud.smarthq.type.weekday.wednesday",
+        "goalTimeHours": 19,
+        "goalTimeMinutes": 0,
+        "goalAmount": 400,
+        "starterMass": 45,
+        "feedingFrequency": 0,
+    }
+    starter = {
+        "serviceId": "starter",
+        "serviceType": SOURDOUGHSTARTER_SERVICE,
+        "domainType": "cloud.smarthq.domain.sourdoughstarter",
+        "serviceDeviceType": "cloud.smarthq.device.sourdoughstarter",
+        "state": state,
+        "config": {"weightUnits": "cloud.smarthq.type.weightunits.grams"},
+    }
+    timers = [
+        {
+            "serviceId": domain,
+            "serviceType": CYCLETIMER_SERVICE,
+            "domainType": f"cloud.smarthq.domain.{domain}",
+            "serviceDeviceType": "cloud.smarthq.device.sourdoughstarter",
+            "state": {"secondsRemaining": seconds, "active": bool(seconds)},
+        }
+        for domain, seconds in (("feed", 0), ("complete", 3540), ("full", 0))
+    ]
+    ambient = {
+        "serviceId": "ambient",
+        "serviceType": TEMPERATURE_SERVICE,
+        "domainType": "cloud.smarthq.domain.ambient",
+        "serviceDeviceType": "cloud.smarthq.device.sourdoughstarter",
+        "state": {"fahrenheit": 70, "celsiusConverted": 21.1111111},
+    }
+    entities, hass, entry = _discover_temperature_entities(True, False, [starter, *timers, ambient])
+    by_name = {entity.entity_description.name: entity for entity in entities}
+    for label, expected in {
+        "State": "IN PROGRESS", "Mode": "AUTO", "Goal Day": "WEDNESDAY",
+        "Goal Time Hours": 19, "Goal Time Minutes": 0, "Goal Amount": 400,
+        "Starter Mass": 45, "Feeding Frequency": 0,
+        "Feed Time Remaining": 0, "Complete Time Remaining": 3540, "Full Time Remaining": 0,
+        "Ambient Temperature": 70,
+    }.items():
+        assert by_name[label].native_value == expected
+        assert by_name[label].available
+    for label in ("Goal Amount", "Starter Mass"):
+        assert by_name[label].native_unit_of_measurement == UnitOfMass.GRAMS
+        assert by_name[label].device_class == SensorDeviceClass.WEIGHT
+        assert by_name[label].state_class == SensorStateClass.MEASUREMENT
+    assert not by_name["Flour Ratio"].available
+    assert not any(name.endswith("Time Elapsed") for name in by_name)
+    assert len({entity.unique_id for entity in entities}) == len(entities)
+    snapshot = hass.data[DOMAIN][entry.entry_id]["store"]["test-device"]["snapshot"]["services"]
+    snapshot["starter"].update({"starterMass": 50, "state": "cloud.smarthq.type.runstatus.complete"})
+    assert by_name["Starter Mass"].native_value == 50
+    assert by_name["State"].native_value == "COMPLETE"
+
+
+def test_sourdough_elapsed_timer_is_created_when_reported():
+    timer = {
+        "serviceId": "feed",
+        "serviceType": CYCLETIMER_SERVICE,
+        "domainType": "cloud.smarthq.domain.feed",
+        "serviceDeviceType": "cloud.smarthq.device.sourdoughstarter",
+        "state": {"secondsRemaining": 0, "secondsElapsed": 0},
+    }
+    entities, _, _ = _discover_temperature_entities(True, False, [timer])
+    elapsed = next(entity for entity in entities if entity.entity_description.name == "Feed Time Elapsed")
+    assert elapsed.available
+    assert elapsed.native_value == 0
+
+
+def test_sourdough_elapsed_timer_uses_snapshot_when_rest_state_lacks_field():
+    hass = MagicMock()
+    entry = MagicMock(entry_id="test-entry")
+    hass.data = {DOMAIN: {"test-entry": {"store": {
+        "device": {"snapshot": {"services": {"feed": {"secondsElapsed": 0}}}},
+    }}}}
+    entities = _build_standard_sensors(
+        hass, entry, "device", "feed", "Sidekick", CYCLETIMER_SERVICE, set(),
+        sdev="cloud.smarthq.device.sourdoughstarter",
+        dom="cloud.smarthq.domain.feed",
+        state={"secondsRemaining": 0},
+    )
+    assert any(entity.entity_description.name == "Feed Time Elapsed" for entity in entities)
+
+
+def test_other_appliance_timer_discovery_is_unchanged():
+    timer = {
+        "serviceId": "timer",
+        "serviceType": CYCLETIMER_SERVICE,
+        "domainType": "cloud.smarthq.domain.cooking",
+        "serviceDeviceType": "cloud.smarthq.device.oven",
+        "state": {"secondsRemaining": 60},
+    }
+    entities, _, _ = _discover_temperature_entities(True, False, [timer])
+    assert any(entity.entity_description.name == "Time Elapsed" for entity in entities)
+
+
+def test_sourdough_weight_does_not_assume_grams_without_config():
+    service = {
+        "serviceId": "starter",
+        "serviceType": SOURDOUGHSTARTER_SERVICE,
+        "state": {"starterMass": 45},
+        "config": {},
+    }
+    entities, _, _ = _discover_temperature_entities(True, False, [service])
+    mass = next(entity for entity in entities if entity.entity_description.name == "Starter Mass")
+    assert mass.native_value == 45
+    assert mass.native_unit_of_measurement is None
+    assert mass.device_class is None

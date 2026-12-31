@@ -16,7 +16,7 @@ from .coordinator import SmartHQCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = ["sensor", "number", "switch", "binary_sensor", "event", "select", "button", "climate", "water_heater", "light", "text"]
+PLATFORMS = ["sensor", "number", "switch", "binary_sensor", "event", "select", "button", "climate", "water_heater", "light", "text", "update"]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -130,12 +130,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Reflect coordinator data to store
     for did, payload in (coord.data or {}).items():
-        info = payload.get("info") or {}
+        info = dict(payload.get("info") or {})
         settings_list = payload.get("settings") or []
         
         # Extract services from GET /v2/device/{did} response
         item = payload.get("item") or {}
         services_raw = item.get("services") or []
+        if (info.get("deviceType") or item.get("deviceType")) == "cloud.smarthq.device.sourdoughstarter":
+            for svc in services_raw:
+                if (
+                    svc.get("serviceType") == "cloud.smarthq.service.firmware.v1"
+                    and svc.get("serviceDeviceType") == "cloud.smarthq.device.appliance"
+                    and (version := (svc.get("state") or {}).get("versionCurrent"))
+                ):
+                    info["firmwareRevision"] = version
+                    break
         
         # Convert services array to {serviceId: state} map
         services_map = {}
