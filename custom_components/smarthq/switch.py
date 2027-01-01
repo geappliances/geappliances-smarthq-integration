@@ -20,6 +20,7 @@ from typing import Any, Dict, List
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -366,6 +367,7 @@ class SmartHQModeSwitch(_SmartHQSwitchBase):
             self.async_write_ha_state()
         except Exception as exc:
             _LOGGER.error("[MODE_SWITCH] Error ON %s: %s", self._attr_name, exc)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
     async def async_turn_off(self, **kwargs):
         _LOGGER.info("[MODE_SWITCH] OFF: %s", self._attr_name)
@@ -374,6 +376,7 @@ class SmartHQModeSwitch(_SmartHQSwitchBase):
             self.async_write_ha_state()
         except Exception as exc:
             _LOGGER.error("[MODE_SWITCH] Error OFF %s: %s", self._attr_name, exc)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -537,19 +540,21 @@ class SmartHQSettingSwitch(SwitchEntity):
     async def async_turn_on(self, **kwargs):
         _LOGGER.info("[SETTING_SW] ON: %s (rule=%s)", self._title, self._rule_id)
         ok = await self._api.async_set_setting(self._device_id, self._rule_id, True)
-        if ok:
-            self._current = True
-            # Optimistically update the store so the next poll sees the new value
-            self._update_store(True)
-            self.async_write_ha_state()
+        if not ok:
+            raise HomeAssistantError(f"SmartHQ did not accept the change to {self._title}")
+        self._current = True
+        # Optimistically update the store so the next poll sees the new value
+        self._update_store(True)
+        self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs):
         _LOGGER.info("[SETTING_SW] OFF: %s (rule=%s)", self._title, self._rule_id)
         ok = await self._api.async_set_setting(self._device_id, self._rule_id, False)
-        if ok:
-            self._current = False
-            self._update_store(False)
-            self.async_write_ha_state()
+        if not ok:
+            raise HomeAssistantError(f"SmartHQ did not accept the change to {self._title}")
+        self._current = False
+        self._update_store(False)
+        self.async_write_ha_state()
 
     def _update_store(self, value: bool) -> None:
         """Optimistically update the settings list in the store."""

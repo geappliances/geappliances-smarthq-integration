@@ -18,6 +18,7 @@ from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -2186,6 +2187,7 @@ class SmartHQDishwasherModeSelect(SelectEntity):
             await self._client.async_set_dishwasher_mode(self._device_id, svc_id, domain)
         else:
             _LOGGER.warning("[DISHWASHER_MODE] No client available")
+            raise HomeAssistantError("SmartHQ is not connected")
         self.schedule_update_ha_state()
 
     async def async_added_to_hass(self) -> None:

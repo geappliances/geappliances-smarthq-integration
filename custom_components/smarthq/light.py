@@ -20,6 +20,7 @@ from homeassistant.components.light import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -296,7 +297,7 @@ class SmartHQColorLight(LightEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         if not self._controllable or not self._ws:
-            return
+            raise HomeAssistantError(f"{self._attr_name} cannot be controlled")
 
         command: dict[str, Any] = {}
 
@@ -361,7 +362,7 @@ class SmartHQColorLight(LightEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off: intensity 0 for rgb.intensity devices, otherwise rgb #000000."""
         if not self._controllable or not self._ws:
-            return
+            raise HomeAssistantError(f"{self._attr_name} cannot be controlled")
         if self._uses_rgb_intensity:
             # Keep the current color so the next turn_on restores it.
             rgb = self._attr_rgb_color if self._attr_rgb_color and any(self._attr_rgb_color) else (255, 255, 255)
@@ -496,7 +497,7 @@ class SmartHQAccentLight(LightEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         if not self._controllable or not self._ws:
-            return
+            raise HomeAssistantError(f"{self._attr_name} cannot be controlled")
 
         params: dict[str, Any] = {}
 
@@ -522,7 +523,7 @@ class SmartHQAccentLight(LightEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         if not self._controllable or not self._ws:
-            return
+            raise HomeAssistantError(f"{self._attr_name} cannot be controlled")
         await self._ws.async_set_accent_light(
             device_id=self._device_id,
             service_id=self._service_id,

@@ -137,6 +137,9 @@ class SmartHQApi:
         
         try:
             result = await self._request_json("POST", url, json=payload)
+            # A 200 response can still report that the command failed.
+            if isinstance(result, dict) and result.get("success") is False:
+                raise SmartHQError(f"Command failed: {result.get('outcome') or 'unknown outcome'}")
             _LOGGER.info("[REST_CMD] ✓ Command successful: %s", result)
             return result
         except SmartHQError as e:
