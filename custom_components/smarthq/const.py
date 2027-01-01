@@ -62,19 +62,8 @@ DEFAULT_OPTIONS = {
 LLM_API_ID = "smarthq"
 LLM_API_NAME = "SmartHQ Appliances"
 
-# HA entity domains that must never be exposed to LLM-driven control through
-# this integration's tools. Defense-in-depth: even if a user exposes these to
-# Assist, the SmartHQ tools refuse to act on them.
-LLM_BLOCKED_DOMAINS: frozenset[str] = frozenset(
-    {
-        "lock",
-        "alarm_control_panel",
-        "camera",
-    }
-)
-
-# Appliance state values that are considered safety-sensitive. Any tool action
-# that would start/modify these requires an explicit second confirmation.
+# Words in an entity or device name that mark a control as safety-sensitive.
+# A fallback next to the appliance's type and services below.
 LLM_DANGEROUS_KEYWORDS: tuple[str, ...] = (
     "oven",
     "cooktop",
@@ -85,6 +74,36 @@ LLM_DANGEROUS_KEYWORDS: tuple[str, ...] = (
     "cook",
     "smoker",
     "advantium",
+    "microwave",
+)
+
+# Device families (first segment after "cloud.smarthq.device.") whose controls
+# are safety-sensitive and need an explicit confirmation.
+LLM_DANGEROUS_DEVICE_TYPES: frozenset[str] = frozenset(
+    {
+        "combioven",
+        "cooktop",
+        "igniter",
+        "microwave",
+        "oven",
+        "pizzaoven",
+        "smoker",
+        "toasteroven",
+    }
+)
+
+# Families (first segment after "cloud.smarthq.service." or
+# "cloud.smarthq.domain.") that mark an appliance as a cooking appliance.
+LLM_DANGEROUS_SERVICE_FAMILIES: frozenset[str] = frozenset(
+    {
+        "advantium",
+        "cooking",
+        "cooktop",
+        "multistage",
+        "oven",
+        "pizzaoven",
+        "warmingdrawer",
+    }
 )
 
 # ---------------------------------------------------------------------------

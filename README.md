@@ -241,6 +241,23 @@ restart) is the same occurrence and does not fire again.
 Every alert is also fired on the HA event bus as `smarthq_alert` (`device_id`, `alert_type`,
 `active`, `data`). The bus event is not deduplicated.
 
+### AI Assistant Tools
+The integration registers a **SmartHQ Appliances** tool set for LLM conversation agents (OpenAI,
+Google Gemini and others). Enable it in the agent's **Control Home Assistant** setting, or pick the
+agent in the SmartHQ options. The tools list appliances, report their status, control them, and
+create automations that run when an appliance finishes a cycle.
+
+- **Exposure.** The tools only see and control entities exposed to Assist. By default SmartHQ
+  exposes its new entities; change that under **Settings → Voice assistants → Expose**.
+- **Confirmation.** Controls on cooking appliances, and a refrigerator's hot water dispenser, need
+  the user to confirm in a following message. Cook settings chosen beforehand are only staged and
+  are confirmed together when cooking starts. Over MCP, Home Assistant can't tell messages apart,
+  so the client is trusted to ask the user.
+- **Completion automations.** These trigger when the run status goes from running to finished, or
+  on the `endofcycle` alert for appliances without a run status. They may control exposed lights,
+  switches, fans, media players, input booleans, scenes and scripts, and send notifications or
+  announcements. Signed-in users must be administrators to create them.
+
 ### Entity Platforms
 | Platform | Purpose |
 |---|---|

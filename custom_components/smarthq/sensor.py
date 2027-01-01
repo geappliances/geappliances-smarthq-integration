@@ -1190,6 +1190,10 @@ def _iter_dynamic_sensors(
                 continue
             if key not in _ACTIVE_KEYS:
                 continue
+            # Descaling has its own status sensor; keep it from taking the
+            # place of the brewer's run status.
+            if key == "runStatus" and stype == DESCALE_V1_SERVICE and (sid, key) in exclude_pairs:
+                continue
             if not _allow_key_for_system_unit(hass, entry, key, device_id):
                 continue
 

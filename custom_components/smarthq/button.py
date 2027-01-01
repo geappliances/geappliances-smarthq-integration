@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Set
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -405,7 +406,7 @@ class SmartHQTriggerButton(_SmartHQButtonBase):
         client = self._client or _bucket(self.hass, self._entry).get("client")
         if not client:
             _LOGGER.error("[TRIGGER] WebSocket client not available")
-            return
+            raise HomeAssistantError("SmartHQ is not connected")
         try:
             await client.async_send_service_command(
                 device_id=self._device_id,
@@ -416,6 +417,7 @@ class SmartHQTriggerButton(_SmartHQButtonBase):
             _LOGGER.info("[TRIGGER] ✓ Sent trigger.do for %s", self._attr_name)
         except Exception as exc:
             _LOGGER.error("[TRIGGER] ✗ Failed for %s: %s", self._attr_name, exc)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
 
 class SmartHQHotWaterPresetButton(_SmartHQButtonBase):
@@ -439,7 +441,7 @@ class SmartHQHotWaterPresetButton(_SmartHQButtonBase):
         client = self._client or _bucket(self.hass, self._entry).get("client")
         if not client:
             _LOGGER.error("[HOTWATER_PRESET] WebSocket client not available")
-            return
+            raise HomeAssistantError("SmartHQ is not connected")
         snap = _snapshot_for(self.hass, self._entry, self._device_id)
         svc = (snap.get("services") or {}).get(self._service_id) or {}
         try:
@@ -452,6 +454,7 @@ class SmartHQHotWaterPresetButton(_SmartHQButtonBase):
             _LOGGER.info("[HOTWATER_PRESET] ✓ Sent %s°F for %s", self._fahrenheit, self._attr_name)
         except Exception as exc:
             _LOGGER.error("[HOTWATER_PRESET] ✗ Failed for %s: %s", self._attr_name, exc)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
 
 class SmartHQFirmwareUpgradeButton(_SmartHQButtonBase):
@@ -499,7 +502,7 @@ class SmartHQCoffeeBrewerButton(_SmartHQButtonBase):
         api = self._api or bucket.get("api")
         if not api:
             _LOGGER.error("[COFFEE] API not available")
-            return
+            raise HomeAssistantError("SmartHQ is not connected")
 
         # Retrieve service metadata before building parameterized commands.
         snap = _snapshot_for(self.hass, self._entry, self._device_id)
@@ -560,6 +563,82 @@ class SmartHQCoffeeBrewerButton(_SmartHQButtonBase):
         _LOGGER.info("[COFFEE] ✓ Sent %s command", self._button_type.upper())
 
 
+def _snapshot(bucket: Dict[str, Any], device_id: str) -> Dict[str, Any]:
+    return ((bucket.get("store") or {}).get(device_id) or {}).get("snapshot") or {}
+
+
+def pending_cook_settings(bucket: Dict[str, Any], device_id: str) -> Optional[Dict[str, Any]]:
+    """Return what Start Cooking would send for a device, or None without a cook mode.
+
+    The keys are the arguments of ``async_set_cooking_mode``.
+    """
+    pending_modes = bucket.get("pending_cook_modes") or {}
+    mode_info = pending_modes.get(device_id) or {}
+    pending_params = bucket.get("pending_cook_params") or {}
+    device_params = pending_params.get(device_id) or {}
+
+    mode_token = mode_info.get("mode_token")
+    temp_value = device_params.get("smoker_temp_f")
+    is_probe_based = device_params.get("is_probe_based", True)
+    probe_target = device_params.get("probe_target_f") if is_probe_based else None
+    timer_value = device_params.get("cook_time_min") if not is_probe_based else None
+    smoke_level = device_params.get("smoke_level")
+    auto_keep_warm = device_params.get("auto_keep_warm")
+    doneness_level = device_params.get("doneness_level")
+    cook_option = device_params.get("cook_option")
+    numeric_option = device_params.get("numeric_option")
+
+    if not mode_token:
+        # Fallback: read current mode from WS snapshot cooking.state
+        snap = _snapshot(bucket, device_id)
+        for st in (snap.get("services") or {}).values():
+            if isinstance(st, dict) and st.get("serviceType") == "cloud.smarthq.service.cooking.state.v1":
+                mode_token = str(st.get("mode") or "")
+                break
+
+    if not mode_token:
+        return None
+
+    # ── Warm mode: read cavity temp & cook time from warm.auto snapshot ─
+    # For cooking.warm, the temperature/time come from warm.auto services,
+    # not from the main cook params (which default to probe-based).
+    if "cooking.warm" in mode_token and (temp_value is None or timer_value is None):
+        from .service_registry import TEMPERATURE_SERVICE, INTEGER_SERVICE
+        WARM_AUTO_DOM = "cloud.smarthq.domain.cooking.warm.auto"
+        snap = _snapshot(bucket, device_id)
+        for sid, svc_snap in (snap.get("services") or {}).items():
+            if not isinstance(svc_snap, dict):
+                continue
+            if svc_snap.get("domainType") != WARM_AUTO_DOM:
+                continue
+            stype = svc_snap.get("serviceType") or ""
+            sdev  = svc_snap.get("serviceDeviceType") or ""
+            if stype == TEMPERATURE_SERVICE and "device.smoker" in sdev:
+                if temp_value is None:
+                    temp_value = svc_snap.get("fahrenheit")
+            elif stype == INTEGER_SERVICE and "device.smoker" in sdev:
+                if timer_value is None:
+                    raw_min = svc_snap.get("value")
+                    if raw_min is not None:
+                        timer_value = int(raw_min)
+        _LOGGER.info(
+            "[START_COOKING] Warm mode params from warm.auto snapshot: temp=%s°F duration=%smin",
+            temp_value, timer_value,
+        )
+
+    return {
+        "mode_token": mode_token,
+        "cavity_temp_f": temp_value,
+        "cook_time_minutes": timer_value,
+        "probe_temp_f": probe_target,
+        "smoke_level": smoke_level,
+        "auto_keep_warm": auto_keep_warm,
+        "doneness_level": doneness_level,
+        "cook_option": cook_option,
+        "numeric_option": numeric_option,
+    }
+
+
 class SmartHQStartCookingButton(_SmartHQButtonBase):
     """Button to send all pending cooking parameters to the device.
 
@@ -594,85 +673,22 @@ class SmartHQStartCookingButton(_SmartHQButtonBase):
         client = self._client or bucket.get("client")
         if not client:
             _LOGGER.error("[START_COOKING] WebSocket client not available")
-            return
+            raise HomeAssistantError("SmartHQ is not connected")
 
-        pending_modes = bucket.get("pending_cook_modes") or {}
-        mode_info = pending_modes.get(self._device_id) or {}
+        settings = pending_cook_settings(bucket, self._device_id)
+        if settings is None:
+            _LOGGER.error("[START_COOKING] No cook mode selected or active")
+            raise HomeAssistantError("Select a cook mode first")
+
+        mode_token = settings["mode_token"]
+        mode_info = (bucket.get("pending_cook_modes") or {}).get(self._device_id) or {}
         pending_params = bucket.get("pending_cook_params") or {}
         device_params = pending_params.get(self._device_id) or {}
 
-        mode_token = mode_info.get("mode_token")
-        temp_value = device_params.get("smoker_temp_f")
-        is_probe_based = device_params.get("is_probe_based", True)
-        probe_target = device_params.get("probe_target_f") if is_probe_based else None
-        timer_value = device_params.get("cook_time_min") if not is_probe_based else None
-        smoke_level = device_params.get("smoke_level")
-        auto_keep_warm = device_params.get("auto_keep_warm")
-        doneness_level = device_params.get("doneness_level")
-        cook_option = device_params.get("cook_option")
-        numeric_option = device_params.get("numeric_option")
-
-        if not mode_token:
-            # Fallback: read current mode from WS snapshot cooking.state
-            snap = _snapshot_for(self.hass, self._entry, self._device_id)
-            for st in (snap.get("services") or {}).values():
-                if isinstance(st, dict) and st.get("serviceType") == "cloud.smarthq.service.cooking.state.v1":
-                    mode_token = str(st.get("mode") or "")
-                    break
-
-        if not mode_token:
-            _LOGGER.error("[START_COOKING] No cook mode selected or active")
-            return
-
-        # ── Warm mode: read cavity temp & cook time from warm.auto snapshot ─
-        # For cooking.warm, the temperature/time come from warm.auto services,
-        # not from the main cook params (which default to probe-based).
-        if "cooking.warm" in mode_token and (temp_value is None or timer_value is None):
-            from .service_registry import TEMPERATURE_SERVICE, INTEGER_SERVICE
-            WARM_AUTO_DOM = "cloud.smarthq.domain.cooking.warm.auto"
-            snap = _snapshot_for(self.hass, self._entry, self._device_id)
-            for sid, svc_snap in (snap.get("services") or {}).items():
-                if not isinstance(svc_snap, dict):
-                    continue
-                if svc_snap.get("domainType") != WARM_AUTO_DOM:
-                    continue
-                stype = svc_snap.get("serviceType") or ""
-                sdev  = svc_snap.get("serviceDeviceType") or ""
-                if stype == TEMPERATURE_SERVICE and "device.smoker" in sdev:
-                    if temp_value is None:
-                        temp_value = svc_snap.get("fahrenheit")
-                elif stype == INTEGER_SERVICE and "device.smoker" in sdev:
-                    if timer_value is None:
-                        raw_min = svc_snap.get("value")
-                        if raw_min is not None:
-                            timer_value = int(raw_min)
-            _LOGGER.info(
-                "[START_COOKING] Warm mode params from warm.auto snapshot: temp=%s°F duration=%smin",
-                temp_value, timer_value,
-            )
-
-        _LOGGER.info(
-            "[START_COOKING] Device %s: mode=%s temp=%s timer=%s probe=%s smoke=%s "
-            "probe_based=%s warm=%s doneness=%s option=%s numeric=%s",
-            self._device_id[:8], mode_token, temp_value, timer_value,
-            probe_target, smoke_level, is_probe_based, auto_keep_warm,
-            doneness_level, cook_option, numeric_option,
-        )
+        _LOGGER.info("[START_COOKING] Device %s: %s", self._device_id[:8], settings)
 
         try:
-            await client.async_set_cooking_mode(
-                self._device_id,
-                None,
-                mode_token,
-                cavity_temp_f=temp_value,
-                cook_time_minutes=timer_value,
-                probe_temp_f=probe_target,
-                smoke_level=smoke_level,
-                auto_keep_warm=auto_keep_warm,
-                doneness_level=doneness_level,
-                cook_option=cook_option,
-                numeric_option=numeric_option,
-            )
+            await client.async_set_cooking_mode(self._device_id, None, **settings)
             _LOGGER.info("[START_COOKING] ✓ Settings sent to device %s", self._device_id[:8])
 
             # Persist last sent mode; clear one-shot pending params
@@ -686,6 +702,7 @@ class SmartHQStartCookingButton(_SmartHQButtonBase):
 
         except Exception as exc:
             _LOGGER.error("[START_COOKING] Failed: %s", exc, exc_info=True)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
     async def _send_auto_warm_params(self, client) -> None:
         """Send warm.auto temperature and duration via their own service commands."""
@@ -780,6 +797,7 @@ class SmartHQDishwasherStateButton(_SmartHQButtonBase):
             )
         except Exception as exc:
             _LOGGER.error("[DISHWASHER_BTN] Failed: %s", exc, exc_info=True)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -807,3 +825,4 @@ class SmartHQAdvantiumButton(_SmartHQButtonBase):
             )
         except Exception as exc:
             _LOGGER.error("[ADVANTIUM_BTN] Failed: %s", exc, exc_info=True)
+            raise HomeAssistantError(f"{self._attr_name} failed: {exc}") from exc
