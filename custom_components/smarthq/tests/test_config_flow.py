@@ -17,7 +17,14 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 from pytest_homeassistant_custom_component.typing import ClientSessionGenerator
 
-from custom_components.smarthq.const import DEFAULT_OPTIONS, DOMAIN, OAUTH2_AUTHORIZE, OAUTH2_TOKEN
+from custom_components.smarthq.const import (
+    DEFAULT_OPTIONS,
+    DOMAIN,
+    OAUTH2_AUTHORIZE,
+    OAUTH2_TOKEN,
+    OPTION_CONVERSATION_AGENT,
+    OPTION_TELEGRAM_CHAT_IDS,
+)
 
 CLIENT_ID = "test-client-id"
 CLIENT_SECRET = "test-client-secret"
@@ -123,3 +130,21 @@ async def test_reauth_updates_existing_entry(
     assert result["reason"] == "reauth_successful"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert entry.data["token"]["access_token"] == "new-access-token"
+
+
+async def test_options_can_clear_agent_and_chat_ids(hass: HomeAssistant, mock_setup_entry: AsyncMock) -> None:
+    """Clearing the agent or the chat IDs in the options form sticks."""
+    chosen = {OPTION_CONVERSATION_AGENT: "conversation.agent", OPTION_TELEGRAM_CHAT_IDS: "42"}
+    entry = MockConfigEntry(domain=DOMAIN, data={"auth_implementation": DOMAIN}, options={**DEFAULT_OPTIONS, **chosen})
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    suggested = {str(key): (key.description or {}).get("suggested_value") for key in result["data_schema"].schema}
+    assert {key: suggested[key] for key in chosen} == chosen
+
+    # The frontend leaves cleared fields out of the submission.
+    kept = {key: value for key, value in DEFAULT_OPTIONS.items() if key not in chosen}
+    result = await hass.config_entries.options.async_configure(result["flow_id"], kept)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options == DEFAULT_OPTIONS

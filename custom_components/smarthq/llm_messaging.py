@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Callable
 
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
@@ -31,6 +32,10 @@ _ASSISTANT_CONVERSATION = "conversation"
 
 # Telegram integration event fired for plain text messages.
 _EVENT_TELEGRAM_TEXT = "telegram_text"
+
+# telegram_bot.send_message takes the recipient in "chat_id" since 2026.3;
+# the older "target" field was removed in 2026.12.
+_TELEGRAM_RECIPIENT_FIELD = "chat_id" if (MAJOR_VERSION, MINOR_VERSION) >= (2026, 3) else "target"
 
 
 def async_expose_entry_entities(hass: HomeAssistant, entry_id: str) -> int:
@@ -128,7 +133,9 @@ def async_enable_smarthq_api_on_agent(
     try:
         if sub_id and sub_id in entry.subentries:
             subentry = entry.subentries[sub_id]
-            apis = list(subentry.data.get("llm_hass_api") or [])
+            configured = subentry.data.get("llm_hass_api") or []
+            # Older agent configs store a single API id as a plain string.
+            apis = [configured] if isinstance(configured, str) else list(configured)
             if LLM_API_ID in apis:
                 return False
             apis.append(LLM_API_ID)
@@ -241,7 +248,7 @@ class SmartHQTelegramBridge:
                 "telegram_bot",
                 "send_message",
                 {
-                    "target": chat_id,
+                    _TELEGRAM_RECIPIENT_FIELD: chat_id,
                     "message": message,
                     # Conversation replies are free-form text, not Markdown.
                     # Sending without a parser avoids "Can't parse entities"

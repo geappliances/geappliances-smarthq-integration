@@ -80,6 +80,7 @@ class SmartHQOptionsFlowHandler(config_entries.OptionsFlow):
             # Normalize the optional agent selector (absent => empty string).
             data = dict(user_input)
             data.setdefault(OPTION_CONVERSATION_AGENT, "")
+            data.setdefault(OPTION_TELEGRAM_CHAT_IDS, "")
             return self.async_create_entry(title="", data=data)
 
         opts = {**DEFAULT_OPTIONS, **(self.entry.options or {})}
@@ -97,7 +98,9 @@ class SmartHQOptionsFlowHandler(config_entries.OptionsFlow):
                 default=opts[OPTION_ENABLE_TELEGRAM],
             ): bool,
         }
-        # The conversation-agent selector is optional; default only if set.
+        # The conversation-agent selector is optional. Its value is only
+        # suggested: a schema default would be filled back in whenever the
+        # user clears the field.
         # Convenience: if the user has not chosen one yet but exactly one
         # conversation agent exists, pre-select it so they don't have to.
         agent_default = opts.get(OPTION_CONVERSATION_AGENT) or ""
@@ -108,7 +111,10 @@ class SmartHQOptionsFlowHandler(config_entries.OptionsFlow):
             if len(agents) == 1:
                 agent_default = agents[0]
         agent_key = (
-            vol.Optional(OPTION_CONVERSATION_AGENT, default=agent_default)
+            vol.Optional(
+                OPTION_CONVERSATION_AGENT,
+                description={"suggested_value": agent_default},
+            )
             if agent_default
             else vol.Optional(OPTION_CONVERSATION_AGENT)
         )
@@ -118,7 +124,7 @@ class SmartHQOptionsFlowHandler(config_entries.OptionsFlow):
         schema_dict[
             vol.Optional(
                 OPTION_TELEGRAM_CHAT_IDS,
-                default=opts[OPTION_TELEGRAM_CHAT_IDS],
+                description={"suggested_value": opts[OPTION_TELEGRAM_CHAT_IDS]},
             )
         ] = str
 
